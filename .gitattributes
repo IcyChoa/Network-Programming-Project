@@ -1,0 +1,4 @@
+# 統一用 LF 換行，避免 Windows 編輯器存成 CRLF 讓 Makefile / shell script 在 WSL 出錯
+* text=auto eol=lf
+*.pdf binary
+*.png binary
