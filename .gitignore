@@ -3,3 +3,6 @@ bin/
 README.md
 docs/
 spec/
+train/build/
+runs/
+__pycache__/
