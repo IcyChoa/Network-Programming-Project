@@ -3,16 +3,16 @@
  *
  *     bin/arena <agent A> <agent B> [games] [threads]
  *
- * agents:  random           uniform over legal moves
- *          positional       best classic square weight (same as train/othello_env.py)
- *          policy           network's top move, no search
- *          mcts:<n>         MCTS with n simulations per move
- *          mcts:<n>ms       MCTS with n milliseconds per move
+ * agents:  random               uniform over legal moves
+ *          easy, medium, hard   the server's AI levels 1-3 (server/ai.h);
+ *                               positional and policy also name levels 1 and 2
+ *          mcts:<n>             MCTS with n simulations per move, no endgame search
+ *          mcts:<n>ms           MCTS with n milliseconds per move, no endgame search
  *
  * Every game starts with 4 random moves so the games differ. Games come in pairs
  * with the same opening, A playing black in one and white in the other.
  * Uses models/othello_net.bin. Games run on several threads at once, all sharing
- * one network, which also checks that nn_eval / mcts_search are thread-safe.
+ * one network, which also checks that the AI is thread-safe.
  */
 
 #include <pthread.h>
@@ -23,31 +23,20 @@
 
 #include "common/othello.h"
 #include "common/timeutil.h"
+#include "server/ai.h"
 #include "server/mcts.h"
-#include "server/nn.h"
 
 #define OPENING_PLIES 4
 
-typedef enum { AG_RANDOM, AG_POSITIONAL, AG_POLICY, AG_MCTS } kind_t;
+typedef enum { AG_RANDOM, AG_LEVEL, AG_MCTS } kind_t;
 
 typedef struct {
     kind_t      kind;
+    int         level;
     mcts_opts_t opts;
     const char *name;
 } agent_t;
 
-static const int POS_W[64] = {
-    100, -20, 10,  5,  5, 10, -20, 100,
-    -20, -50, -2, -2, -2, -2, -50, -20,
-     10,  -2, -1, -1, -1, -1,  -2,  10,
-      5,  -2, -1, -1, -1, -1,  -2,   5,
-      5,  -2, -1, -1, -1, -1,  -2,   5,
-     10,  -2, -1, -1, -1, -1,  -2,  10,
-    -20, -50, -2, -2, -2, -2, -50, -20,
-    100, -20, 10,  5,  5, 10, -20, 100,
-};
-
-static nn_t           *g_net;
 static agent_t         g_agent[2];               /* [0] = A, [1] = B */
 static int             g_games, g_next;
 static int             g_result[3];              /* A wins, draws, A losses */
@@ -59,12 +48,15 @@ static int parse_agent(const char *s, agent_t *a)
 {
     memset(a, 0, sizeof *a);
     a->name = s;
+    a->kind = AG_LEVEL;
     if (strcmp(s, "random") == 0)
         a->kind = AG_RANDOM;
-    else if (strcmp(s, "positional") == 0)
-        a->kind = AG_POSITIONAL;
-    else if (strcmp(s, "policy") == 0)
-        a->kind = AG_POLICY;
+    else if (strcmp(s, "easy") == 0 || strcmp(s, "positional") == 0)
+        a->level = 1;
+    else if (strcmp(s, "medium") == 0 || strcmp(s, "policy") == 0)
+        a->level = 2;
+    else if (strcmp(s, "hard") == 0)
+        a->level = 3;
     else if (strncmp(s, "mcts:", 5) == 0) {
         char *end;
         long  n = strtol(s + 5, &end, 10);
@@ -86,32 +78,15 @@ static int parse_agent(const char *s, agent_t *a)
 static move_t pick(const agent_t *a, const board_t *b, int color, unsigned *seed)
 {
     move_t moves[64];
-    int    n = board_legal_moves(b, color, moves), best = 0, ties = 0;
-    float  logits[64], v;
+    int    n = board_legal_moves(b, color, moves);
 
     switch (a->kind) {
     case AG_RANDOM:
         return moves[rand_r(seed) % n];
-    case AG_POSITIONAL:
-        for (int i = 0; i < n; i++) {           /* ties broken uniformly at random */
-            int w = POS_W[moves[i].row * 8 + moves[i].col];
-            int bw = POS_W[moves[best].row * 8 + moves[best].col];
-
-            if (i == 0 || w > bw) {
-                best = i;
-                ties = 1;
-            } else if (w == bw && rand_r(seed) % ++ties == 0)
-                best = i;
-        }
-        return moves[best];
-    case AG_POLICY:
-        nn_eval(g_net, b, color, logits, &v);
-        for (int i = 1; i < n; i++)
-            if (logits[moves[i].row * 8 + moves[i].col] > logits[moves[best].row * 8 + moves[best].col])
-                best = i;
-        return moves[best];
+    case AG_LEVEL:
+        return ai_choose_move(b, color, a->level, seed);
     case AG_MCTS:
-        return mcts_search(g_net, b, color, &a->opts, NULL);
+        return mcts_search(ai_network(), b, color, &a->opts, NULL);
     }
     return moves[0];
 }
@@ -188,7 +163,7 @@ int main(int argc, char **argv)
     if (argc < 3 || argc > 5 || parse_agent(argv[1], &g_agent[0]) != 0 ||
         parse_agent(argv[2], &g_agent[1]) != 0) {
         fprintf(stderr, "usage: %s <agent A> <agent B> [games] [threads]\n"
-                        "agents: random, positional, policy, mcts:<sims>, mcts:<ms>ms\n", argv[0]);
+                        "agents: random, easy, medium, hard, mcts:<sims>, mcts:<ms>ms\n", argv[0]);
         return 2;
     }
     if (argc >= 4)
@@ -201,7 +176,7 @@ int main(int argc, char **argv)
     }
     g_games -= g_games % 2;                         /* whole pairs */
 
-    if ((g_net = nn_load("models/othello_net.bin", err, sizeof err)) == NULL) {
+    if (ai_init("models/othello_net.bin", err, sizeof err) != 0) {
         fprintf(stderr, "%s\n", err);
         return 1;
     }
@@ -220,6 +195,6 @@ int main(int argc, char **argv)
         printf("  %s: %.1f ms per move\n", g_agent[i].name,
                g_moves[i] ? (double)g_ms[i] / g_moves[i] : 0.0);
     free(tids);
-    nn_free(g_net);
+    ai_shutdown();
     return 0;
 }

@@ -15,6 +15,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "server/ai.h"
 #include "server/lobby.h"
 #include "server/room.h"
 #include "server/server.h"
@@ -242,6 +243,7 @@ static void on_list(client_t *c, const msg_t *m)
 static void on_create(client_t *c, const msg_t *m)
 {
     int ai;
+    long level = AI_LEVEL_DEFAULT;
     room_t *r;
 
     if (c->state == CS_WAITING) {
@@ -250,10 +252,11 @@ static void on_create(client_t *c, const msg_t *m)
     }
     if (m->argc == 0)
         ai = 0;
-    else if (m->argc == 1 && strcmp(m->argv[0], "AI") == 0)
+    else if (m->argc <= 2 && strcmp(m->argv[0], "AI") == 0 &&
+             (m->argc == 1 || parse_long(m->argv[1], AI_LEVEL_MIN, AI_LEVEL_MAX, &level) == 0))
         ai = 1;
     else {
-        reply_err(c, E_BAD_FORMAT, "usage: CREATE [AI]");
+        reply_err(c, E_BAD_FORMAT, "usage: CREATE [AI [1-3]]");
         return;
     }
 
@@ -265,6 +268,8 @@ static void on_create(client_t *c, const msg_t *m)
 
     if (ai) {
         r->is_ai = 1;
+        r->ai_level = (int)level;
+        server_log("%s created room %d against AI level %d", c->name, r->id, r->ai_level);
         hand_over_room(r);                  /* 跟 AI 下：立刻開始 */
         return;
     }

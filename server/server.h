@@ -47,6 +47,7 @@ typedef struct room {
     client_t     *player[2];      /* use color：[BLACK]、[WHITE]；NULL if AI */
     int           is_ai;
     int           ai_color;
+    int           ai_level;       /* AI_LEVEL_MIN..AI_LEVEL_MAX, see server/ai.h */
     board_t       board;
     int           turn;           /* color of the current turn */
     long          clock_ms[2];    /* left time for each player, in ms */

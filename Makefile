@@ -6,10 +6,11 @@ BUILD   := build
 BIN     := bin
 
 COMMON  := common/protocol.c common/net.c common/othello.c
-SERVER  := server/main.c server/lobby.c server/room.c server/ai.c server/nn.c server/mcts.c
+AI      := server/ai.c server/nn.c server/mcts.c server/endgame.c
+SERVER  := server/main.c server/lobby.c server/room.c $(AI)
 CLIENT  := client/main.c client/handler.c client/input.c client/ui.c
-TESTS   := tests/test_main.c server/nn.c server/mcts.c
-ARENA   := tools/arena.c server/nn.c server/mcts.c
+TESTS   := tests/test_main.c $(AI)
+ARENA   := tools/arena.c $(AI)
 
 obj = $(patsubst %.c,$(BUILD)/%.o,$(1))
 

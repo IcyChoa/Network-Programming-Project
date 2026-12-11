@@ -26,7 +26,7 @@ typedef enum {
     /* client → server */
     MSG_HELLO,          /* HELLO name */
     MSG_LIST,           /* LIST */
-    MSG_CREATE,         /* CREATE | CREATE AI */
+    MSG_CREATE,         /* CREATE | CREATE AI [level 1-3, default 2] */
     MSG_JOIN,           /* JOIN room_id */
     MSG_MOVE,           /* MOVE row col */
     MSG_RESIGN,         /* RESIGN */

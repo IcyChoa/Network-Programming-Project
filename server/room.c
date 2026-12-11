@@ -19,7 +19,7 @@
 #include "server/ai.h"
 #include "server/room.h"
 
-#define AI_DELAY_MS 500   /* small delay for AI, for experience */
+#define AI_DELAY_MS 500   /* an AI move takes at least this long, thinking included, for experience */
 
 static void handle_room_msg(room_t *r, client_t *c, const msg_t *m);
 
@@ -281,11 +281,15 @@ static void on_timeout(room_t *r)
 
 static void ai_turn(room_t *r)
 {
-    struct timespec delay = { AI_DELAY_MS / 1000, (AI_DELAY_MS % 1000) * 1000000L };
+    long long start = now_ms(), rest;
     move_t mv;
 
-    nanosleep(&delay, NULL);
-    mv = ai_choose_move(&r->board, r->ai_color, &r->seed);
+    mv = ai_choose_move(&r->board, r->ai_color, r->ai_level, &r->seed);
+    rest = AI_DELAY_MS - (now_ms() - start);
+    if (rest > 0) {
+        struct timespec delay = { (time_t)(rest / 1000), (long)(rest % 1000) * 1000000L };
+        nanosleep(&delay, NULL);
+    }
     if (mv.row < 0 || apply_move(r, r->ai_color, mv.row, mv.col) != 0) {
         server_log("room %d: AI could not move, dissolving room", r->id);
         room_dissolve(r, NULL);

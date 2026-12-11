@@ -12,6 +12,8 @@
 #include "common/othello.h"
 #include "common/protocol.h"
 #include "common/timeutil.h"
+#include "server/ai.h"
+#include "server/endgame.h"
 #include "server/mcts.h"
 #include "server/nn.h"
 
@@ -372,18 +374,22 @@ static void test_nn(void)
 
 static int solve_passes;          /* solve() 遇到 PASS 的次數，確認測試有涵蓋 PASS */
 
-static int final_sign(const board_t *b, int color)
+static int sgn(int x)
 {
-    int nb, nw, d;
+    return (x > 0) - (x < 0);
+}
+
+static int final_diff(const board_t *b, int color)
+{
+    int nb, nw;
 
     board_count(b, &nb, &nw);
-    d = color == BLACK ? nb - nw : nw - nb;
-    return (d > 0) - (d < 0);
+    return color == BLACK ? nb - nw : nw - nb;
 }
 
 static int solve(const board_t *b, int color);
 
-/* color 下 m 之後，雙方都下最好時的結果（對 color 而言 +1 / 0 / -1） */
+/* color 下 m 之後，雙方都下最好時的終局子數差（對 color 而言）；勝負就是它的正負號 */
 static int result_after(const board_t *b, int color, move_t m)
 {
     board_t nb = *b;
@@ -392,7 +398,7 @@ static int result_after(const board_t *b, int color, move_t m)
     board_apply(&nb, color, m.row, m.col);
     board_next(&nb, color, &next);
     if (next < 0)
-        return final_sign(&nb, color);
+        return final_diff(&nb, color);
     if (next == color) {                  /* 對手 PASS，同一人再下 */
         solve_passes++;
         return solve(&nb, color);
@@ -400,11 +406,11 @@ static int result_after(const board_t *b, int color, move_t m)
     return -solve(&nb, next);
 }
 
-/* 輪到 color（一定有步）時的精確結果；只用在空格很少的殘局 */
+/* 輪到 color（一定有步）時的精確結果；不剪枝的窮舉，只用在空格很少的殘局 */
 static int solve(const board_t *b, int color)
 {
     move_t moves[64];
-    int    n = board_legal_moves(b, color, moves), best = -2;
+    int    n = board_legal_moves(b, color, moves), best = -65;
 
     for (int i = 0; i < n; i++) {
         int r = result_after(b, color, moves[i]);
@@ -412,6 +418,24 @@ static int solve(const board_t *b, int color)
             best = r;
     }
     return best;
+}
+
+/* 從開局隨機下到剩 empties 個空格；回傳輪到誰，已終局回 -1 */
+static int random_position(board_t *b, int empties, unsigned *seed)
+{
+    move_t moves[64];
+    int    turn = BLACK, left = 60;
+
+    board_init(b);
+    while (turn >= 0 && left > empties) {
+        int    n = board_legal_moves(b, turn, moves);
+        move_t m = moves[rand_r(seed) % n];
+
+        board_apply(b, turn, m.row, m.col);
+        left--;
+        board_next(b, turn, &turn);
+    }
+    return turn;
 }
 
 static void test_mcts(void)
@@ -424,38 +448,162 @@ static void test_mcts(void)
     while (tested < 100) {
         board_t b;
         move_t  moves[64];
-        int     turn = BLACK, empties = 60, n, best, worse = 0, passes_before;
+        int     turn = random_position(&b, 5, &seed), n, best, worse = 0, passes_before;
 
-        /* 隨機下到剩 5 個空格 */
-        board_init(&b);
-        while (turn >= 0 && empties > 5) {
-            n = board_legal_moves(&b, turn, moves);
-            move_t m = moves[rand_r(&seed) % n];
-            board_apply(&b, turn, m.row, m.col);
-            empties--;
-            board_next(&b, turn, &turn);
-        }
         if (turn < 0)
             continue;
 
-        /* 只留下「選錯會變差」的局面 */
+        /* 只留下「選錯會輸贏不同」的局面；MCTS 只在乎勝負，不在乎贏幾子 */
         passes_before = solve_passes;
-        best = solve(&b, turn);
+        best = sgn(solve(&b, turn));
         n = board_legal_moves(&b, turn, moves);
         for (int i = 0; i < n; i++)
-            if (result_after(&b, turn, moves[i]) < best)
+            if (sgn(result_after(&b, turn, moves[i])) < best)
                 worse++;
         if (worse == 0)
             continue;
 
         move_t m = mcts_search(NULL, &b, turn, &opts, NULL);
-        CHECK(result_after(&b, turn, m) == best);
+        CHECK(sgn(result_after(&b, turn, m)) == best);
         tested++;
         if (solve_passes > passes_before)
             with_pass++;
     }
     printf("mcts: %d endgames checked against exact search (%d involve a pass), %.1f s\n",
            tested, with_pass, (now_ms() - t0) / 1000.0);
+}
+
+/* ---------------- endgame：alpha-beta 的值和步要跟不剪枝的窮舉一樣 ---------------- */
+
+static void test_endgame(void)
+{
+    unsigned  seed = 31;
+    int       tested = 0, with_pass = 0;
+    long long solver_ms = 0, worst_ms = 0;
+
+    while (tested < 210) {
+        board_t   b;
+        move_t    m;
+        int       empties = ENDGAME_EMPTIES - tested % ENDGAME_EMPTIES;   /* 7, 6, ..., 1 輪流 */
+        int       turn = random_position(&b, empties, &seed), best, value, passes_before;
+        long long t0;
+
+        if (turn < 0)
+            continue;
+        CHECK(endgame_empties(&b) == empties);
+
+        passes_before = solve_passes;
+        best = solve(&b, turn);
+        t0 = now_ms();
+        value = endgame_solve(&b, turn, &m);
+        t0 = now_ms() - t0;
+        solver_ms += t0;
+        if (t0 > worst_ms)
+            worst_ms = t0;
+
+        CHECK(value == best);
+        CHECK(board_flips(&b, turn, m.row, m.col) > 0);
+        CHECK(result_after(&b, turn, m) == best);
+        tested++;
+        if (solve_passes > passes_before)
+            with_pass++;
+    }
+    printf("endgame: %d positions with 1-%d empties match exhaustive search (%d involve a pass), "
+           "solver %lld ms total, %lld ms worst\n",
+           tested, ENDGAME_EMPTIES, with_pass, solver_ms, worst_ms);
+}
+
+/* ---------------- ai：每個等級都回合法步；有網路、沒網路都一樣 ---------------- */
+
+static int is_corner(move_t m)
+{
+    return (m.row == 0 || m.row == 7) && (m.col == 0 || m.col == 7);
+}
+
+/* 從開局到終局的各種局面，三個等級都要回合法步；Easy 能下角就一定下角 */
+static void check_levels(unsigned *seed, const char *label)
+{
+    unsigned rseed = 99;
+    int      positions = 0, corner_chances = 0, legal = 1, takes_corner = 1, exact = 1;
+
+    for (int game = 0; game < 30; game++) {
+        board_t b;
+        int     turn = BLACK;
+
+        board_init(&b);
+        while (turn >= 0) {
+            move_t moves[64], m;
+            int    n = board_legal_moves(&b, turn, moves), corner = 0;
+            int    empties = endgame_empties(&b);
+
+            for (int i = 0; i < n; i++)
+                corner |= is_corner(moves[i]);
+            for (int level = 1; level <= 3; level++) {
+                if (level == 3 && empties > ENDGAME_EMPTIES)
+                    continue;                       /* 中盤的 Hard 一步要 1 秒，下面另外測一次 */
+                m = ai_choose_move(&b, turn, level, seed);
+                if (board_flips(&b, turn, m.row, m.col) == 0)
+                    legal = 0;
+                if (level == 1 && corner && !is_corner(m))
+                    takes_corner = 0;
+                if (level == 3 && result_after(&b, turn, m) != solve(&b, turn))
+                    exact = 0;
+            }
+            positions++;
+            corner_chances += corner;
+
+            m = moves[rand_r(&rseed) % n];
+            board_apply(&b, turn, m.row, m.col);
+            board_next(&b, turn, &turn);
+        }
+    }
+    CHECK(legal);
+    CHECK(takes_corner && corner_chances > 0);
+    CHECK(exact);
+    printf("ai (%s): levels 1-3 legal in %d positions, easy took the corner in all %d chances\n",
+           label, positions, corner_chances);
+}
+
+static void test_ai(void)
+{
+    unsigned  seed = 5;
+    board_t   b;
+    move_t    m;
+    char      err[256];
+    long long t0;
+    int       turn;
+
+    /* 沒有合法步：回 {-1, -1} */
+    memset(&b, EMPTY, sizeof b);
+    b.cell[0][0] = BLACK;
+    for (int level = 1; level <= 3; level++) {
+        m = ai_choose_move(&b, WHITE, level, &seed);
+        CHECK(m.row == -1 && m.col == -1);
+    }
+
+    /* 還沒 ai_init：2、3 級退回 Easy，但不能壞掉 */
+    check_levels(&seed, "no network");
+
+    if (access(NN_WEIGHTS, R_OK) != 0) {
+        printf("ai: %s not found, network levels skipped\n", NN_WEIGHTS);
+        return;
+    }
+    CHECK(ai_init(NN_WEIGHTS, err, sizeof err) == 0);
+    CHECK(ai_network() != NULL);
+    check_levels(&seed, "network");
+
+    /* 中盤的 Hard：MCTS，時間要守住 */
+    seed = 8;
+    turn = random_position(&b, 40, &seed);
+    t0 = now_ms();
+    m = ai_choose_move(&b, turn, 3, &seed);
+    t0 = now_ms() - t0;
+    CHECK(turn >= 0 && board_flips(&b, turn, m.row, m.col) > 0);
+    CHECK(t0 >= AI_HARD_MS - 50 && t0 <= AI_HARD_MS + 300);
+    printf("ai: hard took %lld ms on a 40-empty position\n", t0);
+
+    ai_shutdown();
+    CHECK(ai_network() == NULL);
 }
 
 int main(void)
@@ -470,6 +618,8 @@ int main(void)
     test_linebuf();
     test_nn();
     test_mcts();
+    test_endgame();
+    test_ai();
 
     printf("%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

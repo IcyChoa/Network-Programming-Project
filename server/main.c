@@ -1,7 +1,7 @@
 /*
  * main script for server, create lobby thread
  *
- * usage:./bin/server <port>
+ * usage:./bin/server <port> [network weights, default models/othello_net.bin]
  */
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -14,8 +14,11 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "server/ai.h"
 #include "server/lobby.h"
 #include "server/server.h"
+
+#define DEFAULT_WEIGHTS "models/othello_net.bin"
 
 // print a line to stderr, whole line a time, no mixing problems
 void server_log(const char *fmt, ...)
@@ -69,11 +72,13 @@ static int open_listen_socket(int port)
 
 int main(int argc, char **argv)
 {
+    const char *weights = argc == 3 ? argv[2] : DEFAULT_WEIGHTS;
+    char err[256];
     long port;
     int listenfd;
 
-    if (argc != 2 || parse_long(argv[1], 1, 65535, &port) != 0) {
-        fprintf(stderr, "usage: %s <port>\n", argv[0]);
+    if (argc < 2 || argc > 3 || parse_long(argv[1], 1, 65535, &port) != 0) {
+        fprintf(stderr, "usage: %s <port> [network weights, default %s]\n", argv[0], DEFAULT_WEIGHTS);
         return 1;
     }
 
@@ -81,13 +86,22 @@ int main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);
     srand((unsigned)time(NULL) ^ (unsigned)getpid());
 
+    // before any room thread starts: the network is shared read-only afterwards
+    if (ai_init(weights, err, sizeof err) == 0)
+        server_log("AI network loaded from %s", weights);
+    else
+        server_log("warning: %s; AI levels 2 and 3 will play like level 1", err);
+
     listenfd = open_listen_socket((int)port);
-    if (listenfd < 0)
+    if (listenfd < 0) {
+        ai_shutdown();
         return 1;
+    }
     server_log("listening on port %ld", port);
 
     lobby_run(listenfd);
 
     close(listenfd);
+    ai_shutdown();
     return 0;
 }
