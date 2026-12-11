@@ -8,6 +8,8 @@
  * static data here only being handled by lobby thread
  */
 #include <errno.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,7 +39,7 @@ static void process_lines(client_t *c);
 
 static void accept_client(int listenfd)
 {
-    int fd, slot = -1;
+    int fd, slot = -1, on = 1;
     client_t *c;
 
     fd = accept(listenfd, NULL, NULL);
@@ -46,6 +48,9 @@ static void accept_client(int listenfd)
             perror("accept");
         return;
     }
+
+    if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on) < 0)
+        perror("setsockopt TCP_NODELAY");
 
     for (int i = 0; i < MAX_CLIENTS; i++) {
         if (slots[i] == NULL) {
