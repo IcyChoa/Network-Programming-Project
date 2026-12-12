@@ -9,7 +9,6 @@
 #include "client/handler.h"
 #include "client/ui.h"
 
-/* "B" → BLACK, "W" → WHITE, anything else (including "D") → -1 */
 static int parse_color(const char *s)
 {
     return (s[0] != '\0' && s[1] == '\0') ? color_from_char(s[0]) : -1;
@@ -18,12 +17,12 @@ static int parse_color(const char *s)
 static const char *err_text(const char *code)
 {
     static const struct { const char *code, *text; } T[] = {
-        { E_NAME_TAKEN,    "That name is taken, try another." },
-        { E_NAME_INVALID,  "Names are 1-16 letters, digits or _." },
-        { E_NO_SUCH_ROOM,  "No such room (someone may have joined first)." },
-        { E_NOT_YOUR_TURN, "It's not your turn." },
+        { E_NAME_TAKEN,    "That nickname is already taken, please try another." },
+        { E_NAME_INVALID,  "Invalid nickname. Use 1-16 chars (letters, digits, or '_')." },
+        { E_NO_SUCH_ROOM,  "Room not found (it may be full or closed)." },
+        { E_NOT_YOUR_TURN, "It is not your turn." },
         { E_ILLEGAL_MOVE,  "Illegal move." },
-        { E_SERVER_FULL,   "Server is full, try again later." },
+        { E_SERVER_FULL,   "Server is full, please try again later." },
     };
     for (size_t i = 0; i < sizeof T / sizeof T[0]; i++)
         if (strcmp(code, T[i].code) == 0)
@@ -36,8 +35,24 @@ static const char *reason_text(const char *r)
     if (strcmp(r, R_NORMAL) == 0)     return "no more moves";
     if (strcmp(r, R_RESIGN) == 0)     return "resignation";
     if (strcmp(r, R_TIMEOUT) == 0)    return "time out";
-    if (strcmp(r, R_DISCONNECT) == 0) return "disconnect";
+    if (strcmp(r, R_DISCONNECT) == 0) return "opponent disconnected";
     return r;
+}
+
+static void push_chat(game_t *g, const char *sender, const char *text)
+{
+    chat_entry_t *slot;
+
+    if (g->chat_count < CHAT_HISTORY) {
+        slot = &g->chat_msgs[g->chat_count++];
+    } else {
+        for (int i = 1; i < CHAT_HISTORY; i++)
+            g->chat_msgs[i - 1] = g->chat_msgs[i];
+        slot = &g->chat_msgs[CHAT_HISTORY - 1];
+    }
+    snprintf(slot->sender, sizeof slot->sender, "%s", sender);
+    snprintf(slot->text, sizeof slot->text, "%s", text);
+    slot->is_me = (strcmp(sender, g->name) == 0);
 }
 
 void handler_on_line(game_t *g, const char *line)
@@ -49,16 +64,18 @@ void handler_on_line(game_t *g, const char *line)
 
     long id;
     switch (m.type) {
-    case MSG_WELCOME:{
-        if (m.argc < 1) break;
-
+    case MSG_WELCOME: {
+        if (m.argc < 1)
+            break;
         snprintf(g->name, sizeof(g->name), "%s", m.argv[0]);
         g->state = ST_LOBBY;
+        g->last_row = -1;
+        g->last_col = -1;
         set_status(g, "Welcome, %s!", g->name);
         break;
     }
 
-    case MSG_ERR:{
+    case MSG_ERR: {
         const char *text = m.argc >= 1 ? err_text(m.argv[0]) : NULL;
         if (text)
             set_status(g, "%s", text);
@@ -67,40 +84,40 @@ void handler_on_line(game_t *g, const char *line)
         break;
     }
 
-    case MSG_ROOMS:{
+    case MSG_ROOMS: {
         long n;
-        if(m.argc < 1 || parse_long(m.argv[0], 0, 1000000000L, &n) != 0){
+        if (m.argc < 1 || parse_long(m.argv[0], 0, 1000000000L, &n) != 0)
+            break;
+        if (n == 0) {
+            set_status(g, "No open rooms available.");
             break;
         }
-        if(n == 0){
-            set_status(g, "No open rooms.");
-            break;
-        }
-
         set_status(g, "Open rooms:");
-        for(int i = 1; i < m.argc && i < MAX_ARGS; i++){
+        for (int i = 1; i < m.argc && i < MAX_ARGS; i++) {
             const char *colon = strchr(m.argv[i], ':');
-            if (colon)                      /* "1:alice" → "#1 alice" */
-                append_status(g, "  #%.*s %s", (int)(colon - m.argv[i]), m.argv[i], colon + 1);
-            
+            if (colon)
+                append_status(g, "  #%.*s (%s)", (int)(colon - m.argv[i]), m.argv[i], colon + 1);
         }
         break;
     }
 
-    case MSG_WAITING:{
+    case MSG_WAITING: {
         if (m.argc != 1 || parse_long(m.argv[0], 1, 1000000000L, &id) != 0)
             break;
         g->room_id = (int)id;
         g->state = ST_WAITING;
-        set_status(g, "Room #%d created, waiting for an opponent.", g->room_id);
+        g->chat_count = 0;
+        g->show_help = 0;
+        set_status(g, "Room #%d created, waiting for an opponent...", g->room_id);
         break;
     }
 
-    case MSG_START:{
+    case MSG_START: {
         int c = m.argc == 4 ? parse_color(m.argv[1]) : -1;
-        if(c < 0 ||parse_long(m.argv[0], 1, 1000000000L, &id) != 0){
+        if (c < 0 || parse_long(m.argv[0], 1, 1000000000L, &id) != 0)
             break;
-        }
+        if (g->room_id != (int)id)
+            g->chat_count = 0;
         g->room_id = (int)id;
         g->my_color = c;
         snprintf(g->opp_name, sizeof(g->opp_name), "%s", m.argv[2]);
@@ -110,11 +127,15 @@ void handler_on_line(game_t *g, const char *line)
         g->clock_ms[BLACK] = g->clock_ms[WHITE] = TOTAL_MS;
         g->clock_sync_ms = now_ms();
         g->rematch_sent = 0;
-        set_status(g, "Game started, vs %s. You are %s.", g->opp_name, c == BLACK ? "black" : "white");
+        g->show_help = 0;
+        g->last_row = -1;
+        g->last_col = -1;
+        set_status(g, "You are %s. (Type 'help' to view available commands.)",
+                   c == BLACK ? "[X]" : "[O]");
         break;
     }
 
-    case MSG_TURN:{
+    case MSG_TURN: {
         long b, w;
         int t = m.argc == 3 ? parse_color(m.argv[0]) : -1;
         if (t < 0 || parse_long(m.argv[1], -1, TOTAL_MS, &b) != 0
@@ -125,21 +146,24 @@ void handler_on_line(game_t *g, const char *line)
         g->clock_ms[WHITE] = w;
         g->clock_sync_ms = now_ms();
         break;
-        }
+    }
 
-    case MSG_MOVED: {                       /* MOVED B 2 3 */
+    case MSG_MOVED: {
         long row, col;
         char where[3];
         int c = m.argc == 3 ? parse_color(m.argv[0]) : -1;
         if (c < 0 || parse_long(m.argv[1], 0, 7, &row) != 0
-              || parse_long(m.argv[2], 0, 7, &col) != 0)
+                  || parse_long(m.argv[2], 0, 7, &col) != 0)
             break;
         if (board_apply(&g->board, c, (int)row, (int)col) == 0) {
-            set_status(g, "[warning: local board out of sync]");
+            set_status(g, "[Warning: local board out of sync]");
             break;
         }
-        coord_format((int)row, (int)col, where);     /* 2,3 → "d3" */
-        set_status(g, "%s played %s.", c == g->my_color ? "You" : g->opp_name, where);
+        g->last_row = (int)row;
+        g->last_col = (int)col;
+        coord_format((int)row, (int)col, where);
+        set_status(g, "%s played %s. (Type 'help' to view available commands.)",
+                   c == g->my_color ? "You" : g->opp_name, where);
         break;
     }
 
@@ -147,45 +171,66 @@ void handler_on_line(game_t *g, const char *line)
         int c = m.argc == 1 ? parse_color(m.argv[0]) : -1;
         if (c < 0)
             break;
-        append_status(g, "  %s %s no legal move and must pass.",
-                      c == g->my_color ? "You" : g->opp_name,
-                      c == g->my_color ? "have" : "has");
+        set_status(g, "%s %s no legal moves and must pass. (Type 'help' to view available commands.)",
+                   c == g->my_color ? "You" : g->opp_name,
+                   c == g->my_color ? "have" : "has");
         break;
     }
-    case MSG_GAMEOVER: {                    /* GAMEOVER W NORMAL 20 44 */
+
+    case MSG_GAMEOVER: {
         long b, w;
         int lb, lw, winner;
         const char *result;
         if (m.argc != 4 || parse_long(m.argv[2], 0, 64, &b) != 0
                     || parse_long(m.argv[3], 0, 64, &w) != 0)
             break;
-        winner = parse_color(m.argv[0]);    /* "D" → -1 */
-        result = winner < 0 ? "Draw" : winner == g->my_color ? "You win" : "You lose";
+        winner = parse_color(m.argv[0]);
+        result = winner < 0 ? "Draw" : winner == g->my_color ? "You win!" : "You lose.";
         g->state = ST_FINISHED;
         g->decide_deadline_ms = now_ms() + DECIDE_MS;
         g->rematch_sent = 0;
-        set_status(g, "%s (%s)  X %ld : O %ld.", result, reason_text(m.argv[1]), b, w);
+        g->show_help = 0;
+        set_status(g, "%s (%s)  X %ld : O %ld. (Type 'help' to view available commands.)",
+                   result, reason_text(m.argv[1]), b, w);
         board_count(&g->board, &lb, &lw);
         if (lb != b || lw != w)
-            append_status(g, " [warning: local board shows %d : %d]", lb, lw);
+            append_status(g, " [sync %d:%d]", lb, lw);
         break;
     }
+
+    case MSG_CHAT: {
+        const char *text;
+        if (m.argc < 2)
+            break;
+        text = msg_tail_text(m.raw, 2);
+        if (text != NULL)
+            push_chat(g, m.argv[0], text);
+        break;
+    }
+
     case MSG_REMATCH_REQ:
-        append_status(g, "  %s wants a rematch.", g->opp_name);
+        set_status(g, "%s wants a rematch! Type 'rematch' or 'leave'.", g->opp_name);
         break;
+
     case MSG_OPP_LEFT:
-        append_status(g, "  %s left the room.", g->opp_name);
+        set_status(g, "%s left the room.", g->opp_name);
         break;
+
     case MSG_LOBBY:
         if (g->state == ST_WAITING)
             set_status(g, "Room #%d closed.", g->room_id);
         else
-            append_status(g, "  Back in the lobby.");
+            set_status(g, "Returned to the lobby.");
         g->state = ST_LOBBY;
         g->room_id = 0;
         g->opp_name[0] = '\0';
         g->rematch_sent = 0;
+        g->show_help = 0;
+        g->chat_count = 0;
+        g->last_row = -1;
+        g->last_col = -1;
         break;
+
     default:
         break;
     }

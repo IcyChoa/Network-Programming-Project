@@ -1,21 +1,11 @@
 /*
- * User commands → protocol messages (docs/architecture.md §8.1)
- *
- * Commands are case-insensitive and may start with '/'. Local checks only improve UX;
- * the server still validates everything. input.c never changes g->state (handler.c does).
- *
- *   ST_NAMING   任何輸入 → name_is_valid() → HELLO name
- *   ST_LOBBY    list → LIST；create → CREATE；ai → CREATE AI；join <id> → JOIN id
- *   ST_WAITING  leave → LEAVE
- *   ST_PLAYING  d3 → coord_parse() + board_flips() 檢查，且 turn == my_color 才送 MOVE row col
- *               resign → RESIGN；leave → LEAVE
- *   ST_FINISHED rematch → REMATCH；leave → LEAVE
- *   不允許的指令只在本地顯示錯誤，不送出。
+ * User commands -> protocol messages
  */
+#include <ctype.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
-#include <stdarg.h>
 
 #include "client/input.h"
 #include "client/ui.h"
@@ -23,7 +13,6 @@
 
 #define MAX_WORDS 4
 
-/* Split buf in place on spaces/tabs, output to w. Returns word count, or MAX_WORDS+1 if too many. */
 static int split_words(char *buf, char *w[MAX_WORDS])
 {
     char *save = NULL, *tok;
@@ -37,7 +26,6 @@ static int split_words(char *buf, char *w[MAX_WORDS])
     return n;
 }
 
-/* Does the word match the command? Case-insensitive, optional leading '/'. */
 static int is_command(const char *word, const char *cmd)
 {
     if (word[0] == '/')
@@ -45,7 +33,12 @@ static int is_command(const char *word, const char *cmd)
     return strcasecmp(word, cmd) == 0;
 }
 
-/* send_line, but a failure goes to the status line instead of perror */
+static void str_to_lower(char *s)
+{
+    for (; *s != '\0'; s++)
+        *s = (char)tolower((unsigned char)*s);
+}
+
 static void send_cmd(game_t *g, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 static void send_cmd(game_t *g, const char *fmt, ...)
 {
@@ -57,44 +50,68 @@ static void send_cmd(game_t *g, const char *fmt, ...)
     n = vformat_line(buf, fmt, ap);
     va_end(ap);
     if (n < 0 || send_all(g->sock, buf, (size_t)n) < 0)
-        set_status(g, "Failed to send to server.");
+        set_status(g, "Failed to send message to server.");
 }
 
 static const char *help_text(cstate_t s)
 {
     switch (s) {
-    case ST_NAMING:   return "Type a nickname (1-16 letters, digits or _).";
-    case ST_LOBBY:    return "Commands: list, create, ai, join <id>, help";
-    case ST_WAITING:  return "Commands: leave, help";
-    case ST_PLAYING:  return "Commands: <move> e.g. d3, resign, leave, help";
-    case ST_FINISHED: return "Commands: rematch, leave, help";
+    case ST_NAMING:   return "Enter a nickname (1-16 chars: letters, digits, or '_').";
+    case ST_LOBBY:    return "Commands: list, create, ai [1-3], join <id>";
+    case ST_WAITING:  return "Type 'leave' to cancel and return to lobby.";
+    case ST_PLAYING:  return "Type 'help' to view available commands.";
+    case ST_FINISHED: return "Type 'help' to view available commands.";
     }
     return "";
 }
 
-static void on_naming(game_t* g, char** w, int n){
-    if(n != 1 || !name_is_valid(w[0])){
-        set_status(g, "Invalid name. Names are 1-16 letters, digits or _ ");
+static void handle_chat_input(game_t *g, const char *raw_line)
+{
+    const char *text = msg_tail_text(raw_line, 1);
+
+    if (strcmp(g->opp_name, AI_NAME) == 0) {
+        set_status(g, "Chat is unavailable in AI mode. (Type 'help' to view available commands.)");
         return;
     }
-    send_cmd(g, "%s %s", msg_name(MSG_HELLO) ,w[0]);
-    set_status(g, "Logging in as %s", w[0]);
+    if (text == NULL) {
+        set_status(g, "Usage: chat <message> (Type 'help' to view available commands.)");
+        return;
+    }
+    if (strlen(text) > CHAT_MAX_LEN) {
+        set_status(g, "Message is too long (max %d characters).", CHAT_MAX_LEN);
+        return;
+    }
+    send_cmd(g, "CHAT %s", text);
 }
 
+static void on_naming(game_t *g, char **w, int n)
+{
+    if (n != 1 || !name_is_valid(w[0])) {
+        set_status(g, "Invalid nickname. Use 1-16 chars (letters, digits, or '_').");
+        return;
+    }
+    send_cmd(g, "%s %s", msg_name(MSG_HELLO), w[0]);
+    set_status(g, "Logging in as %s...", w[0]);
+}
 
 static void on_lobby(game_t *g, char **w, int n)
 {
-    long id;
+    long id, level;
 
     if (n == 1 && is_command(w[0], "list"))
         send_cmd(g, "%s", msg_name(MSG_LIST));
     else if (n == 1 && is_command(w[0], "create"))
         send_cmd(g, "%s", msg_name(MSG_CREATE));
-    else if (n == 1 && is_command(w[0], "ai"))
-        send_cmd(g, "CREATE AI");
-    else if (is_command(w[0], "join")) {
+    else if (is_command(w[0], "ai")) {
+        if (n == 1)
+            send_cmd(g, "CREATE AI");
+        else if (n == 2 && parse_long(w[1], 1, 3, &level) == 0)
+            send_cmd(g, "CREATE AI %ld", level);
+        else
+            set_status(g, "Usage: ai [1-3]");
+    } else if (is_command(w[0], "join")) {
         if (n != 2 || parse_long(w[1], 1, 1000000000L, &id) != 0)
-            set_status(g, "Usage: join <room id>   (type 'list' to see rooms)");
+            set_status(g, "Usage: join <id> (type 'list' to see open rooms)");
         else
             send_cmd(g, "JOIN %ld", id);
     } else
@@ -112,27 +129,39 @@ static void on_waiting(game_t *g, char **w, int n)
 static void on_playing(game_t *g, char **w, int n)
 {
     int row, col;
+    char coord_buf[16];
 
-    if (n == 1 && is_command(w[0], "resign"))
+    if (n == 1 && is_command(w[0], "resign")) {
         send_cmd(g, "RESIGN");
-    else if (n == 1 && is_command(w[0], "leave"))
+        return;
+    }
+    if (n == 1 && is_command(w[0], "leave")) {
         send_cmd(g, "LEAVE");
-    else if (n == 1 && coord_parse(w[0], &row, &col) == 0) {
-        if (g->turn != g->my_color)
-            set_status(g, "It's not your turn.");
-        else if (board_flips(&g->board, g->my_color, row, col) == 0)
-            set_status(g, "Illegal move: %s. Legal moves are marked *.", w[0]);
-        else
-            send_cmd(g, "MOVE %d %d", row, col);
-    } else
-        set_status(g, "Unknown command. %s", help_text(g->state));
+        return;
+    }
+
+    if (n == 1 && strlen(w[0]) < sizeof(coord_buf)) {
+        snprintf(coord_buf, sizeof(coord_buf), "%s", w[0]);
+        str_to_lower(coord_buf);
+        if (coord_parse(coord_buf, &row, &col) == 0) {
+            if (g->turn != g->my_color)
+                set_status(g, "Not your turn. (Type 'help' to view available commands.)");
+            else if (board_flips(&g->board, g->my_color, row, col) == 0)
+                set_status(g, "Illegal move: %s. Legal moves are marked '*'.", coord_buf);
+            else
+                send_cmd(g, "MOVE %d %d", row, col);
+            return;
+        }
+    }
+
+    set_status(g, "Unknown command. (Type 'help' to view available commands.)");
 }
 
 static void on_finished(game_t *g, char **w, int n)
 {
     if (n == 1 && is_command(w[0], "rematch")) {
         if (g->rematch_sent) {
-            set_status(g, "Rematch already requested, waiting for %s.", g->opp_name);
+            set_status(g, "Rematch already requested, waiting for %s...", g->opp_name);
             return;
         }
         send_cmd(g, "REMATCH");
@@ -141,29 +170,44 @@ static void on_finished(game_t *g, char **w, int n)
     } else if (n == 1 && is_command(w[0], "leave"))
         send_cmd(g, "LEAVE");
     else
-        set_status(g, "Game over. %s", help_text(g->state));
+        set_status(g, "Game over. (Type 'help' to view available commands.)");
 }
 
 void input_on_line(game_t *g, const char *line)
 {
     char buf[MAX_LINE + 1];
+    char first_word[MAX_LINE + 1];
     char *w[MAX_WORDS];
     int n;
 
-    snprintf(buf, sizeof buf, "%s", line);
-    // split line into words, n is number of words.
-    n = split_words(buf, w);
-    if (n == 0)
-        return;
-    if (n > MAX_WORDS) {
-        set_status(g, "Too many words. %s", help_text(g->state));
+    g->show_help = 0;
+
+    if ((g->state == ST_PLAYING || g->state == ST_FINISHED) &&
+        sscanf(line, " %512s", first_word) == 1 &&
+        (is_command(first_word, "chat") || is_command(first_word, "c"))) {
+        handle_chat_input(g, line);
         ui_render(g);
         return;
     }
 
-    if (is_command(w[0], "help"))
-        set_status(g, "%s", help_text(g->state));
-    else {
+    snprintf(buf, sizeof buf, "%s", line);
+    n = split_words(buf, w);
+    if (n == 0) {
+        ui_render(g);
+        return;
+    }
+    if (n > MAX_WORDS) {
+        set_status(g, "Too many arguments. %s", help_text(g->state));
+        ui_render(g);
+        return;
+    }
+
+    if (n == 1 && is_command(w[0], "help")) {
+        if (g->state == ST_PLAYING || g->state == ST_FINISHED)
+            g->show_help = 1;
+        else
+            set_status(g, "%s", help_text(g->state));
+    } else {
         switch (g->state) {
         case ST_NAMING:   on_naming(g, w, n);   break;
         case ST_LOBBY:    on_lobby(g, w, n);    break;
@@ -174,4 +218,3 @@ void input_on_line(game_t *g, const char *line)
     }
     ui_render(g);
 }
-

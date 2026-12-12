@@ -257,6 +257,37 @@ static void on_leave(room_t *r, client_t *c, const msg_t *m)
     room_dissolve(r, c);
 }
 
+static void on_chat(room_t *r, client_t *c, const msg_t *m)
+{
+    const char *text;
+    char clean[CHAT_MAX_LEN + 1];
+    size_t j = 0;
+
+    if (r->state != RS_PLAYING && r->state != RS_FINISHED) {
+        reply_err(c, E_NOT_IN_GAME, NULL);
+        return;
+    }
+    if (r->is_ai) {
+        reply_err(c, E_INVALID_STATE, "cannot chat with AI");
+        return;
+    }
+    text = msg_tail_text(m->raw, 1);
+    if (text == NULL) {
+        reply_err(c, E_BAD_FORMAT, "usage: CHAT <message>");
+        return;
+    }
+
+    /* 過濾控制字元（避免 ANSI escape code 破壞對方畫面）並限制長度 */
+    for (size_t i = 0; text[i] != '\0' && j < CHAT_MAX_LEN; i++) {
+        unsigned char ch = (unsigned char)text[i];
+        clean[j++] = (ch < 32 || ch == 127) ? ' ' : (char)ch;
+    }
+    clean[j] = '\0';
+
+    /* 廣播給房間內雙方（讓發話者也收到確認，保持訊息順序一致） */
+    broadcast(r, "CHAT %s %s", c->name, clean);
+}
+
 static void on_disconnect(room_t *r, client_t *c)
 {
     server_log("room %d: %s disconnected", r->id, c->name);
@@ -307,6 +338,7 @@ static void handle_room_msg(room_t *r, client_t *c, const msg_t *m)
     case MSG_RESIGN:  on_resign(r, c, m);  break;
     case MSG_REMATCH: on_rematch(r, c, m); break;
     case MSG_LEAVE:   on_leave(r, c, m);   break;
+    case MSG_CHAT:    on_chat(r, c, m);    break;
     case MSG_HELLO:
     case MSG_LIST:
     case MSG_CREATE:

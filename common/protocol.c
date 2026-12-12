@@ -15,6 +15,7 @@ static const char *const NAMES[MSG_TYPE_COUNT] = {
     [MSG_RESIGN]      = "RESIGN",
     [MSG_REMATCH]     = "REMATCH",
     [MSG_LEAVE]       = "LEAVE",
+    [MSG_CHAT]        = "CHAT",
     [MSG_WELCOME]     = "WELCOME",
     [MSG_ERR]         = "ERR",
     [MSG_ROOMS]       = "ROOMS",
@@ -47,6 +48,7 @@ int msg_parse(const char *line, msg_t *m)
     if (len > MAX_LINE)
         return -1;
     memcpy(m->buf, line, len + 1);
+    memcpy(m->raw, line, len + 1);
 
     tok = strtok_r(m->buf, " \t", &save);
     if (tok == NULL)
@@ -62,7 +64,7 @@ int msg_parse(const char *line, msg_t *m)
     while ((tok = strtok_r(NULL, " \t", &save)) != NULL) {
         if (m->argc < MAX_ARGS)
             m->argv[m->argc] = tok;
-        m->argc++;                          /* 超過 MAX_ARGS 仍繼續計數，讓呼叫端判斷為格式錯誤 */
+        m->argc++;
     }
     return 0;
 }
@@ -93,4 +95,21 @@ int parse_long(const char *s, long lo, long hi, long *out)
         return -1;
     *out = v;
     return 0;
+}
+
+const char *msg_tail_text(const char *raw, int skip_fields)
+{
+    const char *p = raw;
+
+    for (int i = 0; i < skip_fields; i++) {
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (*p == '\0')
+            return NULL;
+        while (*p != '\0' && *p != ' ' && *p != '\t')
+            p++;
+    }
+    while (*p == ' ' || *p == '\t')
+        p++;
+    return (*p == '\0') ? NULL : p;
 }

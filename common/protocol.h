@@ -2,24 +2,24 @@
 #define PROTOCOL_H
 
 /*
- * protocol definitions for server and client
+- protocol definitions for server and client
  *
- * a message is a line of text, ending with '\n', with fields separated by spaces, the first field being the message type.
+- a message is a line of text, ending with '\n', with fields separated by spaces, the first field being the message type.
  */
 
 /* ---- 上限與常數 ---- */
 #define MAX_LINE     512                 /* max bytes for a line, excluding '\n' */
 #define MAX_NAME     16                  /* max bytes for a nickname */
-#define MAX_ARGS     (MAX_ROOMS + 2)                   /* max arguments in a message */
+#define MAX_ARGS     (MAX_ROOMS + 2)     /* max arguments in a message */
 #define MAX_CLIENTS  64                  /* max concurrent connections */
 #define MAX_ROOMS    16                  /* max number of rooms (waiting + in game) */
+#define CHAT_MAX_LEN 200                 /* max bytes for a single chat message */
 
 #define TOTAL_MS     (5L * 60 * 1000)    /* total time for each player in a game */
 #define DECIDE_MS    (60L * 1000)        /* time limit for rematch / leave when game over */
 #define AI_NAME      "@AI" 
 
 /* ---- message types ---- */
-// a table of message types, used for converting message type (which is int) to actual messages.
 typedef enum {
     MSG_UNKNOWN = 0,
 
@@ -32,6 +32,7 @@ typedef enum {
     MSG_RESIGN,         /* RESIGN */
     MSG_REMATCH,        /* REMATCH */
     MSG_LEAVE,          /* LEAVE */
+    MSG_CHAT,           /* C->S: CHAT text... | S->C: CHAT sender text... */
 
     /* server → client */
     MSG_WELCOME,        /* WELCOME name */
@@ -75,6 +76,7 @@ typedef struct {
     int        argc;              /* argument count */
     char      *argv[MAX_ARGS];    /* argument values: pointers to buf */
     char       buf[MAX_LINE + 1];
+    char       raw[MAX_LINE + 1]; /* original unsplit line */
 } msg_t;
 
 /* parse a line (without '\n'). Return 0 on success (MSG_UNKNOWN for unknown types); return -1 on empty or too long lines. */
@@ -83,11 +85,14 @@ int         msg_parse(const char *line, msg_t *m);
 /* message type → keyword, e.g., MSG_MOVE → "MOVE" */
 const char *msg_name(msg_type_t type);
 
-/* check if a name is valid
- 1–MAX_NAME characters of [A-Za-z0-9_] */
+/* check if a name is valid: 1–MAX_NAME characters of [A-Za-z0-9_] */
 int         name_is_valid(const char *name);
 
 /* transform a string to an integer in [lo, hi]. Return 0 on success, -1 on format error or out of range. */
 int         parse_long(const char *s, long lo, long hi, long *out);
+
+/* extract trailing text after skipping `skip_fields` space-separated tokens from `raw`.
+   Returns pointer inside `raw` (or NULL if empty). */
+const char *msg_tail_text(const char *raw, int skip_fields);
 
 #endif

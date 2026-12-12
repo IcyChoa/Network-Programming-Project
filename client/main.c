@@ -2,21 +2,54 @@
  * main client loop
  *
  * usage: ./bin/client <host> <port>
- * single thread，use select to wait for input from both keyboard and socket. Ctrl+D to end。
+ * Uses raw/cbreak terminal mode so live typing inside the double-line frame never overwrites
+ * borders, Backspace never erases '> ', Ctrl+D exits cleanly below the frame, and 1-second clock
+ * ticks preserve the exact cursor position.
  */
+#include <errno.h>
 #include <netdb.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <termios.h>
 #include <unistd.h>
-#include <errno.h>
 
 #include "client/client.h"
 #include "client/handler.h"
 #include "client/input.h"
 #include "client/ui.h"
+
+static struct termios orig_termios;
+static int term_raw_enabled = 0;
+
+static void disable_raw_mode(void)
+{
+    if (term_raw_enabled) {
+        tcsetattr(STDIN_FILENO, TCSAFLUSH, &orig_termios);
+        term_raw_enabled = 0;
+    }
+}
+
+static void enable_raw_mode(void)
+{
+    struct termios raw;
+
+    if (!isatty(STDIN_FILENO))
+        return;
+    if (tcgetattr(STDIN_FILENO, &orig_termios) < 0)
+        return;
+    atexit(disable_raw_mode);
+
+    raw = orig_termios;
+    raw.c_lflag &= (tcflag_t)~(ICANON | ECHO);
+    raw.c_cc[VMIN] = 1;
+    raw.c_cc[VTIME] = 0;
+    if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) == 0)
+        term_raw_enabled = 1;
+}
 
 static int connect_to(const char *host, const char *port)
 {
@@ -47,10 +80,25 @@ static int connect_to(const char *host, const char *port)
     return fd;
 }
 
+static void exit_below_frame(const game_t *g, const char *msg)
+{
+    int bottom_row = 20;
+    if (g->state == ST_LOBBY)
+        bottom_row = 19;
+    else if (g->state == ST_WAITING)
+        bottom_row = 12;
+    else if (g->state == ST_PLAYING || g->state == ST_FINISHED)
+        bottom_row = g->show_help ? 29 : 23;
+
+    disable_raw_mode();
+    printf("\033[%d;1H\n%s\n", bottom_row, msg);
+    fflush(stdout);
+}
+
 int main(int argc, char **argv)
 {
     game_t g;
-    linebuf_t net_in, user_in;
+    linebuf_t net_in;
     char line[MAX_LINE + 1];
 
     if (argc != 3) {
@@ -61,17 +109,19 @@ int main(int argc, char **argv)
 
     memset(&g, 0, sizeof g);
     g.state = ST_NAMING;
+    g.last_row = -1;
+    g.last_col = -1;
     g.sock = connect_to(argv[1], argv[2]);
     if (g.sock < 0)
         return 1;
     lb_init(&net_in);
-    lb_init(&user_in);
+    enable_raw_mode();
 
-    ui_render(&g);                        /* nickname prompt */
+    ui_render(&g);
 
     for (;;) {
         fd_set rset;
-        struct timeval tv = { 1, 0 };     /* update the clock every second */
+        struct timeval tv = { 1, 0 };
         int n, rc;
 
         FD_ZERO(&rset);
@@ -92,7 +142,7 @@ int main(int argc, char **argv)
 
         if (FD_ISSET(g.sock, &rset)) {
             if (lb_fill(&net_in, g.sock) <= 0) {
-                printf("\nDisconnected from server.\n");
+                exit_below_frame(&g, "Disconnected from server.");
                 break;
             }
             while ((rc = lb_next_line(&net_in, line)) != LB_NONE)
@@ -101,17 +151,43 @@ int main(int argc, char **argv)
         }
 
         if (FD_ISSET(STDIN_FILENO, &rset)) {
-            if (lb_fill(&user_in, STDIN_FILENO) <= 0)
-                break;                      /* Ctrl+D to disconnect, server handle it by disconnect*/
-            while ((rc = lb_next_line(&user_in, line)) != LB_NONE) {
-                if (rc == LB_LINE)
-                    input_on_line(&g, line);
-                else
-                    printf("Input too long.\n");
+            unsigned char ch;
+            ssize_t r = read(STDIN_FILENO, &ch, 1);
+            if (r <= 0 || ch == 0x04) { /* EOF or Ctrl+D */
+                exit_below_frame(&g, "Goodbye!");
+                break;
+            }
+            if (ch == '\r' || ch == '\n') {
+                char submitted[MAX_LINE + 1];
+                memcpy(submitted, g.input_buf, (size_t)g.input_len + 1);
+                g.input_buf[0] = '\0';
+                g.input_len = 0;
+                input_on_line(&g, submitted);
+            } else if (ch == 0x7f || ch == 0x08) { /* Backspace / Delete */
+                if (g.input_len > 0) {
+                    /* Remove one UTF-8 character safely */
+                    while (g.input_len > 0 && (g.input_buf[g.input_len - 1] & 0xC0) == 0x80)
+                        g.input_len--;
+                    if (g.input_len > 0)
+                        g.input_len--;
+                    g.input_buf[g.input_len] = '\0';
+                    ui_render(&g);
+                }
+            } else if (ch == 0x15) { /* Ctrl+U: clear current input line */
+                g.input_buf[0] = '\0';
+                g.input_len = 0;
+                ui_render(&g);
+            } else if (ch >= 0x20) { /* Printable ASCII / UTF-8 byte */
+                if (g.input_len < MAX_LINE) {
+                    g.input_buf[g.input_len++] = (char)ch;
+                    g.input_buf[g.input_len] = '\0';
+                    ui_render(&g);
+                }
             }
         }
     }
 
+    disable_raw_mode();
     close(g.sock);
     return 0;
 }
