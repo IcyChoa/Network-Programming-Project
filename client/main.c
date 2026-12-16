@@ -33,6 +33,22 @@ static void disable_raw_mode(void)
     }
 }
 
+/*
+ * Killed, terminal closed or crashed: atexit() does not run when a signal ends the process,
+ * so put the terminal back here, then die of the same signal. tcsetattr is async-signal-safe.
+ */
+static void on_fatal_signal(int sig)
+{
+    if (term_raw_enabled)
+        tcsetattr(STDIN_FILENO, TCSAFLUSH, &orig_termios);
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+/*
+ * ISIG is off too: Ctrl+C then arrives as byte 0x03 and quits cleanly like Ctrl+D (with SIGINT
+ * the process would die with echo still off), and Ctrl+Z cannot suspend us in raw mode.
+ */
 static void enable_raw_mode(void)
 {
     struct termios raw;
@@ -44,11 +60,16 @@ static void enable_raw_mode(void)
     atexit(disable_raw_mode);
 
     raw = orig_termios;
-    raw.c_lflag &= (tcflag_t)~(ICANON | ECHO);
+    raw.c_lflag &= (tcflag_t)~(ICANON | ECHO | ISIG);
     raw.c_cc[VMIN] = 1;
     raw.c_cc[VTIME] = 0;
-    if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) == 0)
+    if (tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) == 0) {
         term_raw_enabled = 1;
+        signal(SIGTERM, on_fatal_signal);
+        signal(SIGHUP, on_fatal_signal);
+        signal(SIGSEGV, on_fatal_signal);
+        signal(SIGABRT, on_fatal_signal);
+    }
 }
 
 static int connect_to(const char *host, const char *port)
@@ -100,6 +121,7 @@ int main(int argc, char **argv)
     game_t g;
     linebuf_t net_in;
     char line[MAX_LINE + 1];
+    int esc = 0;                /* 1 = after ESC, 2 = inside an escape sequence */
 
     if (argc != 3) {
         fprintf(stderr, "usage: %s <host> <port>\n", argv[0]);
@@ -153,9 +175,27 @@ int main(int argc, char **argv)
         if (FD_ISSET(STDIN_FILENO, &rset)) {
             unsigned char ch;
             ssize_t r = read(STDIN_FILENO, &ch, 1);
-            if (r <= 0 || ch == 0x04) { /* EOF or Ctrl+D */
+            if (r <= 0 || ch == 0x04 || ch == 0x03) { /* EOF, Ctrl+D or Ctrl+C */
                 exit_below_frame(&g, "Goodbye!");
                 break;
+            }
+            /*
+             * Arrow, Home, Delete... keys send an escape sequence: ESC '[' or 'O', parameters,
+             * then a final byte in 0x40..0x7E (ESC [ A is Up). Drop the whole sequence, or
+             * "[A" would land in the input line.
+             */
+            if (esc == 1) {
+                esc = (ch == '[' || ch == 'O') ? 2 : 0;
+                continue;
+            }
+            if (esc == 2) {
+                if (ch >= 0x40 && ch <= 0x7e)
+                    esc = 0;
+                continue;
+            }
+            if (ch == 0x1b) {
+                esc = 1;
+                continue;
             }
             if (ch == '\r' || ch == '\n') {
                 char submitted[MAX_LINE + 1];
