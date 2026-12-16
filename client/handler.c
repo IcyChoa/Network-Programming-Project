@@ -9,6 +9,8 @@
 #include "client/handler.h"
 #include "client/ui.h"
 
+static int opp_left;            /* OPP_LEFT arrived and the LOBBY that follows has not */
+
 static int parse_color(const char *s)
 {
     return (s[0] != '\0' && s[1] == '\0') ? color_from_char(s[0]) : -1;
@@ -162,18 +164,21 @@ void handler_on_line(game_t *g, const char *line)
         g->last_row = (int)row;
         g->last_col = (int)col;
         coord_format((int)row, (int)col, where);
-        set_status(g, "%s played %s. (Type 'help' to view available commands.)",
-                   c == g->my_color ? "You" : g->opp_name, where);
+        set_status(g, "%s played %s.", c == g->my_color ? "You" : g->opp_name, where);
         break;
     }
 
+    /*
+     * PASS, REMATCH_REQ and OPP_LEFT add to the status line instead of replacing it: they
+     * follow a message the player still needs (the move just played, the game result).
+     */
     case MSG_PASS: {
         int c = m.argc == 1 ? parse_color(m.argv[0]) : -1;
         if (c < 0)
             break;
-        set_status(g, "%s %s no legal moves and must pass. (Type 'help' to view available commands.)",
-                   c == g->my_color ? "You" : g->opp_name,
-                   c == g->my_color ? "have" : "has");
+        append_status(g, "  %s %s no legal moves and must pass.",
+                      c == g->my_color ? "You" : g->opp_name,
+                      c == g->my_color ? "have" : "has");
         break;
     }
 
@@ -190,8 +195,7 @@ void handler_on_line(game_t *g, const char *line)
         g->decide_deadline_ms = now_ms() + DECIDE_MS;
         g->rematch_sent = 0;
         g->show_help = 0;
-        set_status(g, "%s (%s)  X %ld : O %ld. (Type 'help' to view available commands.)",
-                   result, reason_text(m.argv[1]), b, w);
+        set_status(g, "%s (%s)  X %ld : O %ld.", result, reason_text(m.argv[1]), b, w);
         board_count(&g->board, &lb, &lw);
         if (lb != b || lw != w)
             append_status(g, " [sync %d:%d]", lb, lw);
@@ -209,18 +213,24 @@ void handler_on_line(game_t *g, const char *line)
     }
 
     case MSG_REMATCH_REQ:
-        set_status(g, "%s wants a rematch! Type 'rematch' or 'leave'.", g->opp_name);
+        append_status(g, "  %s wants a rematch.", g->opp_name);
         break;
 
     case MSG_OPP_LEFT:
-        set_status(g, "%s left the room.", g->opp_name);
+        append_status(g, "  %s left.", g->opp_name);
+        opp_left = 1;
         break;
 
+    /*
+     * When the opponent leaves, the server sends GAMEOVER, OPP_LEFT and LOBBY back to back;
+     * keep "You win! (resignation) ... bob left." on the lobby screen so the player sees why.
+     */
     case MSG_LOBBY:
         if (g->state == ST_WAITING)
             set_status(g, "Room #%d closed.", g->room_id);
-        else
+        else if (!opp_left)
             set_status(g, "Returned to the lobby.");
+        opp_left = 0;
         g->state = ST_LOBBY;
         g->room_id = 0;
         g->opp_name[0] = '\0';
