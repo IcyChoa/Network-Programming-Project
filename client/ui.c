@@ -415,87 +415,78 @@ static void render_lobby_or_waiting(const game_t *g)
 /* Screen 3: Game Arena (Single-pane for AI, Dual-pane with Chat for 2P)*/
 /* ------------------------------------------------------------------ */
 
+/*
+ * One row of the chat pane. A row is at most RIGHT_W - 3 columns wide, but text is sized in
+ * bytes: one column of UTF-8 can take up to 4 bytes (Chinese is 3 bytes for 2 columns).
+ */
 typedef struct {
-    char text[RIGHT_W + 4];
+    char text[RIGHT_W * 4 + 1];
     int  align_right;
     int  is_sender;
 } chat_line_t;
 
+/* Rows one message can take: separator + sender + CHAT_MAX_LEN bytes wrapped into rows of
+ * at least 25 columns (= at least 25 bytes), i.e. 8 rows. */
+#define MSG_LINES_MAX 10
+
+/*
+ * The rows of one message: a blank separator (except before the oldest message), the
+ * sender's name for the opponent's messages, then the text wrapped to the pane width.
+ * Returns the number of rows.
+ */
+static int message_lines(const chat_entry_t *e, int oldest, chat_line_t lines[MSG_LINES_MAX])
+{
+    const int max_w = e->is_me ? RIGHT_W - 3 : RIGHT_W - 4;
+    const unsigned char *p = (const unsigned char *)e->text;
+    int n = 0;
+
+    memset(lines, 0, sizeof(chat_line_t) * MSG_LINES_MAX);
+    if (!oldest)
+        n++;
+    if (!e->is_me) {
+        snprintf(lines[n].text, sizeof lines[n].text, "%s", e->sender);
+        lines[n++].is_sender = 1;
+    }
+    while (*p && n < MSG_LINES_MAX) {
+        int used = 0, bytes = 0, b = 0;
+        while (p[bytes]) {
+            int cw = utf8_char_width(p + bytes, &b);
+            if (used + cw > max_w)
+                break;
+            used += cw;
+            bytes += b;
+        }
+        if (bytes == 0)
+            utf8_char_width(p, &bytes);
+        memcpy(lines[n].text, p, (size_t)bytes);
+        lines[n].text[bytes] = '\0';
+        lines[n++].align_right = e->is_me;
+        p += bytes;
+    }
+    return n;
+}
+
+/*
+ * Fill the pane with the newest messages: walk the history from the newest message back,
+ * filling rows from the bottom up until the pane is full. A short history is then moved
+ * up so it starts at the first row.
+ */
 static void build_chat_lines(const game_t *g, chat_line_t out[CHAT_ROWS])
 {
-    chat_line_t all[CHAT_HISTORY * 8];
-    int total = 0;
+    int row = CHAT_ROWS;
 
-    for (int i = 0; i < CHAT_ROWS; i++) {
-        out[i].text[0] = '\0';
-        out[i].align_right = 0;
-        out[i].is_sender = 0;
+    memset(out, 0, sizeof(chat_line_t) * CHAT_ROWS);
+    for (int m = g->chat_count - 1; m >= 0 && row > 0; m--) {
+        chat_line_t lines[MSG_LINES_MAX];
+        int n = message_lines(&g->chat_msgs[m], m == 0, lines);
+
+        while (n > 0 && row > 0)
+            out[--row] = lines[--n];
     }
-
-    for (int m = 0; m < g->chat_count; m++) {
-        const chat_entry_t *e = &g->chat_msgs[m];
-
-        if (total > 0 && total < CHAT_HISTORY * 8) {
-            all[total].text[0] = '\0';
-            all[total].align_right = 0;
-            all[total].is_sender = 0;
-            total++;
-        }
-
-        if (!e->is_me) {
-            if (total < CHAT_HISTORY * 8) {
-                snprintf(all[total].text, sizeof all[total].text, "%s", e->sender);
-                all[total].align_right = 0;
-                all[total].is_sender = 1;
-                total++;
-            }
-            const int max_w = RIGHT_W - 4;
-            const unsigned char *p = (const unsigned char *)e->text;
-            while (*p && total < CHAT_HISTORY * 8) {
-                int used = 0, bytes = 0, b = 0;
-                while (p[bytes]) {
-                    int cw = utf8_char_width(p + bytes, &b);
-                    if (used + cw > max_w)
-                        break;
-                    used += cw;
-                    bytes += b;
-                }
-                if (bytes == 0)
-                    utf8_char_width(p, &bytes);
-                memcpy(all[total].text, p, (size_t)bytes);
-                all[total].text[bytes] = '\0';
-                all[total].align_right = 0;
-                all[total].is_sender = 0;
-                total++;
-                p += bytes;
-            }
-        } else {
-            const int max_w = RIGHT_W - 3;
-            const unsigned char *p = (const unsigned char *)e->text;
-            while (*p && total < CHAT_HISTORY * 8) {
-                int used = 0, bytes = 0, b = 0;
-                while (p[bytes]) {
-                    int cw = utf8_char_width(p + bytes, &b);
-                    if (used + cw > max_w)
-                        break;
-                    used += cw;
-                    bytes += b;
-                }
-                if (bytes == 0)
-                    utf8_char_width(p, &bytes);
-                memcpy(all[total].text, p, (size_t)bytes);
-                all[total].text[bytes] = '\0';
-                all[total].align_right = 1;
-                all[total].is_sender = 0;
-                total++;
-                p += bytes;
-            }
-        }
+    if (row > 0) {
+        memmove(out, out + row, sizeof(chat_line_t) * (size_t)(CHAT_ROWS - row));
+        memset(out + (CHAT_ROWS - row), 0, sizeof(chat_line_t) * (size_t)row);
     }
-
-    int start = total > CHAT_ROWS ? total - CHAT_ROWS : 0;
-    for (int i = start; i < total; i++)
-        out[i - start] = all[i];
 }
 
 static void print_right_chat_cell(int row_idx, const chat_line_t chat[CHAT_ROWS])
