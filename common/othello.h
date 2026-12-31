@@ -2,13 +2,13 @@
 #define OTHELLO_H
 
 /*
- * 黑白棋規則模組：server（裁判）、client（本地檢查）、AI 共用。
- * 座標一律 row、col 皆為 0–7；介面上的 "d3" 是 col 'd'(3)、row '3'(2)。
+ * Othello rules shared by the server, client, and AI.
+ * Rows and columns run from 0 to 7. For example, d3 is (2, 3).
  */
 
 #define BOARD_N 8
 
-enum { BLACK = 0, WHITE = 1, EMPTY = 2 };   /* BLACK / WHITE 可直接當陣列索引 */
+enum { BLACK = 0, WHITE = 1, EMPTY = 2 };   /* BLACK and WHITE double as array indices */
 
 typedef struct {
     signed char cell[BOARD_N][BOARD_N];
@@ -19,37 +19,37 @@ typedef struct {
 } move_t;
 
 typedef enum {
-    NEXT_OPPONENT,      /* 換對手下 */
-    NEXT_PASS,          /* 對手無步可走，同一人繼續下 */
-    NEXT_GAMEOVER       /* 雙方都無步可走，終局 */
+    NEXT_OPPONENT,      /* opponent moves next */
+    NEXT_PASS,          /* opponent passes, same player moves again */
+    NEXT_GAMEOVER       /* neither player can move */
 } next_t;
 
-/* 初始盤面：d4、e5 白，e4、d5 黑。黑先。 */
+/* Set up the opening position: white on d4/e5, black on e4/d5. Black moves first. */
 void   board_init(board_t *b);
 
-/* 在 (row, col) 下 color 會翻幾顆。0 表示不合法。 */
+/* Count discs flipped at (row, col). Return 0 for an illegal move. */
 int    board_flips(const board_t *b, int color, int row, int col);
 
-/* 落子並翻子，回傳翻了幾顆。不合法時回 0，棋盤不變。 */
+/* Apply the move and return the flip count. Illegal moves return 0 and leave the board unchanged. */
 int    board_apply(board_t *b, int color, int row, int col);
 
-/* 列出 color 所有合法手，回傳個數。 */
+/* List legal moves for color and return their count. */
 int    board_legal_moves(const board_t *b, int color, move_t out[BOARD_N * BOARD_N]);
 
 int    board_has_move(const board_t *b, int color);
 void   board_count(const board_t *b, int *black, int *white);
 
-/* just_moved 剛下完，接下來輪到誰。next_color 可為 NULL；終局時設為 -1。 */
+/* If next_color is non-NULL, store the next color or -1 at game over. */
 next_t board_next(const board_t *b, int just_moved, int *next_color);
 
 int    color_opponent(int color);
-char   color_to_char(int color);            /* BLACK → 'B'，WHITE → 'W' */
-int    color_from_char(char c);             /* 'B' → BLACK，'W' → WHITE，其他 → -1 */
+char   color_to_char(int color);            /* BLACK -> 'B', WHITE -> 'W' */
+int    color_from_char(char c);             /* 'B' -> BLACK, 'W' -> WHITE, otherwise -1 */
 
-/* "d3" → row 2、col 3（大小寫皆可）。成功回 0，失敗回 -1。 */
+/* Parse a case-insensitive coordinate like "d3". Return 0 on success or -1 on error. */
 int    coord_parse(const char *s, int *row, int *col);
 
-/* row 2、col 3 → "d3" */
+/* Format (2, 3) as "d3". */
 void   coord_format(int row, int col, char out[3]);
 
 #endif

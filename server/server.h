@@ -2,10 +2,8 @@
 #define SERVER_H
 
 /*
- * Server side data structures and functions
- *
- * every client_t / room_t belongs to a single thread at any time
- * transfer ownership through g_report_pipe
+ * Each client and room has one owner at a time. The lobby starts
+ * room threads, which return their clients through g_report_pipe.
  */
 
 #include "common/net.h"
@@ -14,10 +12,10 @@
 
 // client states on server side
 typedef enum {
-    CS_UNAUTH,          /* 已連線，尚未 HELLO */
-    CS_LOBBY,           /* 在大廳 */
-    CS_WAITING,         /* 開了房間，等待對手 */
-    CS_IN_ROOM          /* 已交給房間 thread（對局中或終局） */
+    CS_UNAUTH,          /* connected, awaiting HELLO */
+    CS_LOBBY,           /* in the lobby */
+    CS_WAITING,         /* room owner waiting for an opponent */
+    CS_IN_ROOM          /* managed by the room thread during and after play */
 } client_state_t;
 
 // client on server side
@@ -34,37 +32,37 @@ typedef struct client {
 } client_t;
 
 typedef enum {
-    RS_WAITING,         /* 大廳中，等第二個人 */
-    RS_PLAYING,         /* 對局中 */
-    RS_FINISHED,        /* 終局，等兩人決定 rematch / leave */
-    RS_CLOSED           /* 已解散，房間 thread 即將交回大廳 */
+    RS_WAITING,         /* waiting for a second player in the lobby */
+    RS_PLAYING,         /* game in progress */
+    RS_FINISHED,        /* waiting for rematch or leave */
+    RS_CLOSED           /* room closed, ready to return to the lobby */
 } room_state_t;
 
 typedef struct room {
     int           id;
     room_state_t  state;
-    client_t     *member[2];      /* [0] room owner、[1] attendee；[1] is NULL if playing with AI */
-    client_t     *player[2];      /* use color：[BLACK]、[WHITE]；NULL if AI */
+    client_t     *member[2];      /* owner first, then guest (NULL for AI) */
+    client_t     *player[2];      /* indexed by color, NULL for AI */
     int           is_ai;
     int           ai_color;
     int           ai_level;       /* AI_LEVEL_MIN..AI_LEVEL_MAX, see server/ai.h */
     board_t       board;
-    int           turn;           /* color of the current turn */
-    long          clock_ms[2];    /* left time for each player, in ms */
+    int           turn;           /* color to move */
+    long          clock_ms[2];    /* time left per player in ms */
     long long     turn_start_ms;  /* starting time of the current turn */
-    long long     decide_deadline_ms; /* In RS_FINISHED: deadline for deciding rematch / leave */
-    int           games_played;   /* number of games player in the room */
+    long long     decide_deadline_ms; /* rematch deadline in RS_FINISHED */
+    int           games_played;   /* games started in this room */
     unsigned      seed;
 } room_t;
 
 
-/* when closing, write room_t* to g_report_pipe[1], collected by lobby thread */
+/* The room thread returns a room_t pointer to the lobby via this pipe. */
 extern int g_report_pipe[2];
 
-/* write a line to stderr, server side */
+/* Log one line to stderr. */
 void server_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
-/* reply ERR <code> [detail]；detail can be NULL */
+/* Send ERR <code> [detail]. Pass NULL to omit the detail. */
 void reply_err(client_t *c, const char *code, const char *detail);
 
 #endif

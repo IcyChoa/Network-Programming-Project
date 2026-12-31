@@ -1,11 +1,6 @@
 /*
- * lobby thread
- *
- * 1. accept new client, HELLO / LIST / CREATE / JOIN / LEAVE
- * 2. hand over room to room thread when two players/ AI are ready
- * 3. lobby and room threads communicate via g_report_pipe, lobby read from g_report_pipe[0], room write to g_report_pipe[1].
- *
- * static data here only being handled by lobby thread
+ * The lobby owns the client list and waiting rooms. It hands matched
+ * players to room threads and takes them back through g_report_pipe.
  */
 #include <errno.h>
 #include <netinet/in.h>
@@ -25,8 +20,8 @@
 int g_report_pipe[2] = { -1, -1 };
 
 static client_t *slots[MAX_CLIENTS];             /* all connected clients */
-static int       owned[MAX_CLIENTS];             /* 1：clinets belong to lobby thread */
-static char      names[MAX_CLIENTS][MAX_NAME + 1]; /* table of nicknames；"" means not logged in or empty slot */
+static int       owned[MAX_CLIENTS];             /* 1 if the lobby owns this client */
+static char      names[MAX_CLIENTS][MAX_NAME + 1]; /* empty for unused slots and clients awaiting HELLO */
 static room_t   *waiting[MAX_ROOMS];             /* rooms waiting for players */
 static int       running_rooms;                  /* number of rooms given to room threads */
 static int       next_room_id = 1;
@@ -154,7 +149,7 @@ static void destroy_waiting_room(room_t *r)
 }
 
 /*
- * hand over the room to room thread. 
+ * Transfer the room and its clients to a new thread.
  */
 static int hand_over_room(room_t *r)
 {
@@ -170,7 +165,7 @@ static int hand_over_room(room_t *r)
     running_rooms++;
 
     if (room_start_thread(r) != 0) {
-        /* 開 thread 失敗：把人放回大廳 */
+        /* Return clients to the lobby if thread creation fails. */
         running_rooms--;
         for (int i = 0; i < 2; i++) {
             client_t *c = r->member[i];
@@ -237,7 +232,7 @@ static void on_list(client_t *c, const msg_t *m)
             continue;
         n = snprintf(item, sizeof item, " %d:%s", waiting[i]->id, waiting[i]->member[0]->name);
         if (used + (size_t)n > MAX_LINE - 16)
-            break;                          /* 一行放不下就只列前面幾間 */
+            break;  /* List only rooms that fit on one line. */
         memcpy(items + used, item, (size_t)n + 1);
         used += (size_t)n;
         count++;
@@ -275,10 +270,10 @@ static void on_create(client_t *c, const msg_t *m)
         r->is_ai = 1;
         r->ai_level = (int)level;
         server_log("%s created room %d against AI level %d", c->name, r->id, r->ai_level);
-        hand_over_room(r);                  /* 跟 AI 下：立刻開始 */
+        hand_over_room(r);
         return;
     }
-    add_waiting(r);                         /* new_room 已確認有空位 */
+    add_waiting(r);
     c->state = CS_WAITING;
     send_line(c->fd, "WAITING %d", r->id);
     server_log("%s created room %d", c->name, r->id);
@@ -343,7 +338,7 @@ static void dispatch(client_t *c, const msg_t *m)
     }
 }
 
-/* process all complete lines in the buffer. once a client is handed over to the room thread, stop and leave the remaining lines for the room thread. */
+/* Stop at handoff so the room thread can process the remaining lines. */
 static void process_lines(client_t *c)
 {
     char line[MAX_LINE + 1];
@@ -357,7 +352,7 @@ static void process_lines(client_t *c)
             continue;
         }
         if (msg_parse(line, &m) != 0)
-            continue;                       /* 空行忽略 */
+            continue;
         dispatch(c, &m);
     }
 }
@@ -378,7 +373,7 @@ static void handle_readable(client_t *c)
     process_lines(c);
 }
 
-/* room thread return to lobby：cleanup room, collect online clients */
+/* Reclaim connected clients and free the closed room. */
 static void handle_report(void)
 {
     room_t *r;
@@ -412,7 +407,7 @@ static void handle_report(void)
     server_log("room %d returned to lobby", r->id);
     free(r);
 
-    /* 房間 thread 沒處理完的行（例如 LEAVE 之後緊接著送的 LIST） */
+    /* Process buffered commands, such as LIST after LEAVE. */
     for (int i = 0; i < nback; i++)
         process_lines(back[i]);
 }
@@ -454,7 +449,7 @@ void lobby_run(int listenfd)
             accept_client(listenfd);
 
         for (int i = 0; i < MAX_CLIENTS; i++) {
-            /* recheck own, in case changed by earlier JOIN */
+            /* An earlier JOIN may have transferred this client. */
             if (slots[i] && owned[i] && FD_ISSET(slots[i]->fd, &rset))
                 handle_readable(slots[i]);
         }

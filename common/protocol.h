@@ -2,12 +2,11 @@
 #define PROTOCOL_H
 
 /*
-- protocol definitions for server and client
- *
-- a message is a line of text, ending with '\n', with fields separated by spaces, the first field being the message type.
+ * Shared line protocol. Each message ends with '\n' and starts with
+ * a message type followed by space-separated arguments.
  */
 
-/* ---- 上限與常數 ---- */
+/* ---- limits and constants ---- */
 #define MAX_LINE     512                 /* max bytes for a line, excluding '\n' */
 #define MAX_NAME     16                  /* max bytes for a nickname */
 #define MAX_ARGS     (MAX_ROOMS + 2)     /* max arguments in a message */
@@ -23,7 +22,7 @@
 typedef enum {
     MSG_UNKNOWN = 0,
 
-    /* client → server */
+    /* client -> server */
     MSG_HELLO,          /* HELLO name */
     MSG_LIST,           /* LIST */
     MSG_CREATE,         /* CREATE | CREATE AI [level 1-3, default 2] */
@@ -34,13 +33,13 @@ typedef enum {
     MSG_LEAVE,          /* LEAVE */
     MSG_CHAT,           /* C->S: CHAT text... | S->C: CHAT sender text... */
 
-    /* server → client */
+    /* server -> client */
     MSG_WELCOME,        /* WELCOME name */
     MSG_ERR,            /* ERR code [description] */
     MSG_ROOMS,          /* ROOMS n id:owner ... */
     MSG_WAITING,        /* WAITING room_id */
     MSG_START,          /* START room_id my_color opp_name total_ms */
-    MSG_TURN,           /* TURN color black_ms white_ms（AI is -1） */
+    MSG_TURN,           /* TURN color black_ms white_ms (-1 for AI) */
     MSG_MOVED,          /* MOVED color row col */
     MSG_PASS,           /* PASS color */
     MSG_GAMEOVER,       /* GAMEOVER winner reason black white */
@@ -64,7 +63,7 @@ typedef enum {
 #define E_INVALID_STATE   "INVALID_STATE"
 #define E_SERVER_FULL     "SERVER_FULL"
 
-/* ---- reason of GAMEOVER ---- */
+/* ---- GAMEOVER reasons ---- */
 #define R_NORMAL     "NORMAL"
 #define R_RESIGN     "RESIGN"
 #define R_TIMEOUT    "TIMEOUT"

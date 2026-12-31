@@ -52,7 +52,7 @@ int msg_parse(const char *line, msg_t *m)
 
     tok = strtok_r(m->buf, " \t", &save);
     if (tok == NULL)
-        return -1;                          /* 空行 */
+        return -1;                          /* empty line */
 
     for (int t = MSG_UNKNOWN + 1; t < MSG_TYPE_COUNT; t++) {
         if (strcmp(tok, NAMES[t]) == 0) {

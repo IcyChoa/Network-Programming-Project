@@ -1,5 +1,5 @@
 /*
- * common/ 模組與 server/nn.c 的單元測試：make test
+ * Run common and AI tests with make test.
  */
 #include <math.h>
 #include <stdint.h>
@@ -45,10 +45,10 @@ static void test_initial_board(void)
     CHECK(board_flips(&b, BLACK, 3, 2) == 1);   /* c4 */
     CHECK(board_flips(&b, BLACK, 4, 5) == 1);   /* f5 */
     CHECK(board_flips(&b, BLACK, 5, 4) == 1);   /* e6 */
-    CHECK(board_flips(&b, BLACK, 0, 0) == 0);   /* 不相鄰 */
-    CHECK(board_flips(&b, BLACK, 3, 3) == 0);   /* 已有棋子 */
-    CHECK(board_flips(&b, BLACK, -1, 0) == 0);  /* 超出棋盤 */
-    CHECK(board_flips(&b, EMPTY, 2, 3) == 0);   /* 不是合法顏色 */
+    CHECK(board_flips(&b, BLACK, 0, 0) == 0);   /* no adjacent discs */
+    CHECK(board_flips(&b, BLACK, 3, 3) == 0);   /* occupied square */
+    CHECK(board_flips(&b, BLACK, -1, 0) == 0);  /* off the board */
+    CHECK(board_flips(&b, EMPTY, 2, 3) == 0);   /* invalid color */
 }
 
 static void test_apply(void)
@@ -63,7 +63,7 @@ static void test_apply(void)
     CHECK(black == 4 && white == 1);
     CHECK(board_next(&b, BLACK, &next) == NEXT_OPPONENT && next == WHITE);
 
-    /* 不合法時棋盤不變 */
+    /* An illegal move leaves the board unchanged. */
     CHECK(board_apply(&b, BLACK, 0, 0) == 0);
     CHECK(b.cell[0][0] == EMPTY);
 }
@@ -72,7 +72,7 @@ static void test_multi_direction_flip(void)
 {
     board_t b;
 
-    /* 黑下在 (2,2)，同時往右與往下各夾住一顆白 */
+    /* Black at (2, 2) flips one white disc to the right and one below. */
     for (int r = 0; r < BOARD_N; r++)
         for (int c = 0; c < BOARD_N; c++)
             b.cell[r][c] = EMPTY;
@@ -87,7 +87,7 @@ static void test_pass_and_gameover(void)
     board_t b;
     int next;
 
-    /* 第一列：B W . ，其餘空白。黑可以下 (0,2)；白無步可走。 */
+    /* Black can play (0, 2), but White must pass. */
     for (int r = 0; r < BOARD_N; r++)
         for (int c = 0; c < BOARD_N; c++)
             b.cell[r][c] = EMPTY;
@@ -98,7 +98,7 @@ static void test_pass_and_gameover(void)
     CHECK(board_next(&b, BLACK, &next) == NEXT_PASS && next == BLACK);
     CHECK(board_next(&b, WHITE, &next) == NEXT_OPPONENT && next == BLACK);
 
-    /* 下完之後只剩黑子，雙方都無步可走 */
+    /* Only black discs remain. Neither player can move. */
     CHECK(board_apply(&b, BLACK, 0, 2) == 1);
     CHECK(board_next(&b, BLACK, &next) == NEXT_GAMEOVER && next == -1);
 }
@@ -116,7 +116,7 @@ static void test_random_games(void)
             move_t moves[64];
             int n = board_legal_moves(&b, turn, moves), before, after, next, nb, nw;
 
-            if (n == 0) { ok = 0; break; }          /* board_next 保證輪到的人一定有步 */
+            if (n == 0) { ok = 0; break; }          /* board_next guarantees a legal move */
             board_count(&b, &nb, &nw);
             before = nb + nw;
             move_t mv = moves[rand_r(&seed) % n];
@@ -168,7 +168,7 @@ static void test_protocol(void)
     CHECK(msg_parse("", &m) == -1);
     CHECK(msg_parse("   ", &m) == -1);
     CHECK(msg_parse("FOO 1", &m) == 0 && m.type == MSG_UNKNOWN);
-    CHECK(msg_parse("move 2 3", &m) == 0 && m.type == MSG_UNKNOWN);   /* 關鍵字區分大小寫 */
+    CHECK(msg_parse("move 2 3", &m) == 0 && m.type == MSG_UNKNOWN);   /* case-sensitive keywords */
     CHECK(msg_parse("LIST 1 2 3 4 5 6 7 8 9 10", &m) == 0 && m.argc == 10);
     CHECK(strcmp(msg_name(MSG_REMATCH_REQ), "REMATCH_REQ") == 0);
 
@@ -176,8 +176,8 @@ static void test_protocol(void)
     CHECK(!name_is_valid(""));
     CHECK(!name_is_valid("@AI"));
     CHECK(!name_is_valid("a b"));
-    CHECK(!name_is_valid("abcdefghijklmnopq"));   /* 17 字元 */
-    CHECK(name_is_valid("abcdefghijklmnop"));     /* 16 字元 */
+    CHECK(!name_is_valid("abcdefghijklmnopq"));   /* 17 characters */
+    CHECK(name_is_valid("abcdefghijklmnop"));     /* 16 characters */
 
     CHECK(parse_long("7", 0, 7, &v) == 0 && v == 7);
     CHECK(parse_long("8", 0, 7, &v) != 0);
@@ -208,7 +208,7 @@ static void test_linebuf(void)
     }
     lb_init(&lb);
 
-    /* 一次讀到一行半；\r\n 也能處理 */
+    /* Read a CRLF line and part of the next line together. */
     write_str(p[1], "HELLO a\r\nLIS");
     CHECK(lb_fill(&lb, p[0]) > 0);
     CHECK(lb_next_line(&lb, line) == LB_LINE && strcmp(line, "HELLO a") == 0);
@@ -217,7 +217,7 @@ static void test_linebuf(void)
     CHECK(lb_fill(&lb, p[0]) > 0);
     CHECK(lb_next_line(&lb, line) == LB_LINE && strcmp(line, "LIST") == 0);
 
-    /* 過長的行（同一次讀到換行）：回報一次，下一行正常 */
+    /* Report an overlong line once and preserve the next line in the same read. */
     memset(big, 'x', 600);
     big[600] = '\0';
     write_str(p[1], big);
@@ -227,7 +227,7 @@ static void test_linebuf(void)
     CHECK(lb_next_line(&lb, line) == LB_LINE && strcmp(line, "OK") == 0);
     CHECK(lb_next_line(&lb, line) == LB_NONE);
 
-    /* 過長的行跨兩次讀取：只回報一次，尾巴被丟掉 */
+    /* Across two reads, report the overlong line once and discard its tail. */
     memset(big, 'y', 699);
     big[699] = '\0';
     write_str(p[1], big);
@@ -238,18 +238,18 @@ static void test_linebuf(void)
     CHECK(lb_fill(&lb, p[0]) > 0);
     CHECK(lb_next_line(&lb, line) == LB_LINE && strcmp(line, "NEXT") == 0);
 
-    /* send_line 會補上 '\n' */
+    /* send_line appends '\n'. */
     CHECK(send_line(p[1], "MOVED %c %d %d", 'B', 2, 3) == 0);
     CHECK(lb_fill(&lb, p[0]) > 0);
     CHECK(lb_next_line(&lb, line) == LB_LINE && strcmp(line, "MOVED B 2 3") == 0);
 
-    /* 對方關閉 → lb_fill 回 0 */
+    /* lb_fill returns 0 when the peer closes the connection. */
     close(p[1]);
     CHECK(lb_fill(&lb, p[0]) == 0);
     close(p[0]);
 }
 
-/* ---------------- nn：C 的 forward pass 要跟 PyTorch 一致 ---------------- */
+/* ---------------- Compare C inference with PyTorch ---------------- */
 
 #define NN_WEIGHTS "models/othello_net.bin"
 #define NN_SAMPLES "models/othello_net_samples.bin"
@@ -273,7 +273,7 @@ static int read_file(const char *path, unsigned char **data, long *len)
     return 0;
 }
 
-/* 把 data 的前 len bytes 寫進暫存檔，回傳 nn_load 的結果是否為 NULL */
+/* Write the first len bytes to a temporary file and check whether nn_load rejects it. */
 static int nn_rejects(const void *data, long len)
 {
     char path[] = "/tmp/nn_test_XXXXXX", err[256];
@@ -310,7 +310,7 @@ static void test_nn(void)
         return;
     }
 
-    /* 截斷、或多出 bytes 的權重檔都要拒絕 */
+    /* Reject truncated weights and trailing bytes. */
     CHECK(nn_rejects(w, wlen / 2));
     CHECK(nn_rejects(w, wlen - 1));
 
@@ -353,7 +353,7 @@ static void test_nn(void)
         }
         printf("nn: %d positions match PyTorch, max difference %.2g\n", n, max_diff);
 
-        /* 速度：MCTS 每一步大約要 nn_eval 幾百次 */
+        /* Time nn_eval, which MCTS calls hundreds of times per move. */
         float lg[64], v;
         long long t0 = now_ms();
         for (int i = 0; i < 200; i++)
@@ -366,13 +366,13 @@ static void test_nn(void)
 }
 
 /*
- * ---------------- mcts：殘局的選擇要跟窮舉的精確解一樣好 ----------------
- * 用 net = NULL（平均的 prior、終局才有值）測搜尋本身：正負號、PASS、回傳。
- * 不用網路是因為隨機殘局跟 self-play 看過的局面差很多，prior 可能幾乎是 0，
- * 那時 MCTS 選錯是網路的問題，不是搜尋寫錯；網路的強度另外用 bin/arena 量。
+ * Compare MCTS outcomes with exhaustive search.
+ * Use uniform priors and terminal scores to test signs, passes, and backpropagation.
+ * The network may assign near-zero priors to strong moves in random endgames.
+ * Measure playing strength separately with bin/arena.
  */
 
-static int solve_passes;          /* solve() 遇到 PASS 的次數，確認測試有涵蓋 PASS */
+static int solve_passes;          /* count passes to verify coverage */
 
 static int sgn(int x)
 {
@@ -389,7 +389,7 @@ static int final_diff(const board_t *b, int color)
 
 static int solve(const board_t *b, int color);
 
-/* color 下 m 之後，雙方都下最好時的終局子數差（對 color 而言）；勝負就是它的正負號 */
+/* Final disc difference for color after move m under optimal play. Its sign gives the outcome. */
 static int result_after(const board_t *b, int color, move_t m)
 {
     board_t nb = *b;
@@ -399,14 +399,14 @@ static int result_after(const board_t *b, int color, move_t m)
     board_next(&nb, color, &next);
     if (next < 0)
         return final_diff(&nb, color);
-    if (next == color) {                  /* 對手 PASS，同一人再下 */
+    if (next == color) {                  /* opponent passes, same player moves again */
         solve_passes++;
         return solve(&nb, color);
     }
     return -solve(&nb, next);
 }
 
-/* 輪到 color（一定有步）時的精確結果；不剪枝的窮舉，只用在空格很少的殘局 */
+/* Solve small endgames without pruning. The current player must have a legal move. */
 static int solve(const board_t *b, int color)
 {
     move_t moves[64];
@@ -420,7 +420,7 @@ static int solve(const board_t *b, int color)
     return best;
 }
 
-/* 從開局隨機下到剩 empties 個空格；回傳輪到誰，已終局回 -1 */
+/* Play randomly to the target empty count. Return the next color or -1 at game over. */
 static int random_position(board_t *b, int empties, unsigned *seed)
 {
     move_t moves[64];
@@ -453,7 +453,7 @@ static void test_mcts(void)
         if (turn < 0)
             continue;
 
-        /* 只留下「選錯會輸贏不同」的局面；MCTS 只在乎勝負，不在乎贏幾子 */
+        /* Keep positions where the move changes the outcome. MCTS ignores the winning margin. */
         passes_before = solve_passes;
         best = sgn(solve(&b, turn));
         n = board_legal_moves(&b, turn, moves);
@@ -473,7 +473,7 @@ static void test_mcts(void)
            tested, with_pass, (now_ms() - t0) / 1000.0);
 }
 
-/* ---------------- endgame：alpha-beta 的值和步要跟不剪枝的窮舉一樣 ---------------- */
+/* ---------------- Check alpha-beta scores and moves against exhaustive search ---------------- */
 
 static void test_endgame(void)
 {
@@ -484,7 +484,7 @@ static void test_endgame(void)
     while (tested < 210) {
         board_t   b;
         move_t    m;
-        int       empties = ENDGAME_EMPTIES - tested % ENDGAME_EMPTIES;   /* 7, 6, ..., 1 輪流 */
+        int       empties = ENDGAME_EMPTIES - tested % ENDGAME_EMPTIES;   /* cycle from 7 down to 1 */
         int       turn = random_position(&b, empties, &seed), best, value, passes_before;
         long long t0;
 
@@ -513,14 +513,14 @@ static void test_endgame(void)
            tested, ENDGAME_EMPTIES, with_pass, solver_ms, worst_ms);
 }
 
-/* ---------------- ai：每個等級都回合法步；有網路、沒網路都一樣 ---------------- */
+/* ---------------- Check legal AI moves with and without the network ---------------- */
 
 static int is_corner(move_t m)
 {
     return (m.row == 0 || m.row == 7) && (m.col == 0 || m.col == 7);
 }
 
-/* 從開局到終局的各種局面，三個等級都要回合法步；Easy 能下角就一定下角 */
+/* Check all levels throughout the game. Easy should take any available corner. */
 static void check_levels(unsigned *seed, const char *label)
 {
     unsigned rseed = 99;
@@ -540,7 +540,7 @@ static void check_levels(unsigned *seed, const char *label)
                 corner |= is_corner(moves[i]);
             for (int level = 1; level <= 3; level++) {
                 if (level == 3 && empties > ENDGAME_EMPTIES)
-                    continue;                       /* 中盤的 Hard 一步要 1 秒，下面另外測一次 */
+                    continue;                       /* Test the one-second Hard search separately. */
                 m = ai_choose_move(&b, turn, level, seed);
                 if (board_flips(&b, turn, m.row, m.col) == 0)
                     legal = 0;
@@ -573,7 +573,7 @@ static void test_ai(void)
     long long t0;
     int       turn;
 
-    /* 沒有合法步：回 {-1, -1} */
+    /* Return {-1, -1} when no moves are legal. */
     memset(&b, EMPTY, sizeof b);
     b.cell[0][0] = BLACK;
     for (int level = 1; level <= 3; level++) {
@@ -581,7 +581,7 @@ static void test_ai(void)
         CHECK(m.row == -1 && m.col == -1);
     }
 
-    /* 還沒 ai_init：2、3 級退回 Easy，但不能壞掉 */
+    /* Without weights, use Easy except for exact endgame search on Hard. */
     check_levels(&seed, "no network");
 
     if (access(NN_WEIGHTS, R_OK) != 0) {
@@ -592,7 +592,7 @@ static void test_ai(void)
     CHECK(ai_network() != NULL);
     check_levels(&seed, "network");
 
-    /* 中盤的 Hard：MCTS，時間要守住 */
+    /* Check the time budget for Hard in the midgame. */
     seed = 8;
     turn = random_position(&b, 40, &seed);
     t0 = now_ms();

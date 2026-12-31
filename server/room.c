@@ -1,10 +1,4 @@
-/*
- * room thread
- *
- * a thread per room.
- * room thread includes room_t and client_t in the room.
- *
- */
+/* Each room thread manages one room and its clients. */
 #include <errno.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -23,7 +17,7 @@
 
 static void handle_room_msg(room_t *r, client_t *c, const msg_t *m);
 
-/* boardcast to all clients in the room */
+/* Broadcast to all connected players in the room. */
 static void broadcast(room_t *r, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 static void broadcast(room_t *r, const char *fmt, ...)
 {
@@ -39,7 +33,7 @@ static void broadcast(room_t *r, const char *fmt, ...)
     for (int i = 0; i < 2; i++) {
         client_t *c = r->member[i];
         if (c && c->alive)
-            send_all(c->fd, buf, (size_t)n);  /* 失敗代表對方斷線，下一次 read 會發現 */
+            send_all(c->fd, buf, (size_t)n);  /* The next read detects a disconnect. */
     }
 }
 
@@ -128,8 +122,8 @@ static void end_game(room_t *r, int winner, const char *reason)
 }
 
 /*
- * room dismiss, client online is returned to lobby.
- * cause is LEAVE or disconnect, others will receive OPP_LEFT first; when cause is NULL (e.g., end of game after 60 seconds without a decision), everyone only receives LOBBY.
+ * Return connected players to the lobby.
+ * If a player leaves or disconnects, notify the opponent with OPP_LEFT before LOBBY.
  */
 static void room_dissolve(room_t *r, client_t *cause)
 {
@@ -144,10 +138,7 @@ static void room_dissolve(room_t *r, client_t *cause)
     r->state = RS_CLOSED;
 }
 
-/*
-    apply the move to the board, update clocks. 
-    0 if success, -1 if illegal move.
- */
+/* Apply a move and update the clocks. Return -1 for an illegal move. */
 static int apply_move(room_t *r, int color, int row, int col)
 {
     int human = !(r->is_ai && color == r->ai_color);
@@ -277,14 +268,14 @@ static void on_chat(room_t *r, client_t *c, const msg_t *m)
         return;
     }
 
-    /* 過濾控制字元（避免 ANSI escape code 破壞對方畫面）並限制長度 */
+    /* Limit chat length and replace control bytes to block terminal escape sequences. */
     for (size_t i = 0; text[i] != '\0' && j < CHAT_MAX_LEN; i++) {
         unsigned char ch = (unsigned char)text[i];
         clean[j++] = (ch < 32 || ch == 127) ? ' ' : (char)ch;
     }
     clean[j] = '\0';
 
-    /* 廣播給房間內雙方（讓發話者也收到確認，保持訊息順序一致） */
+    /* Echo to the sender so both players see messages in the same order. */
     broadcast(r, "CHAT %s %s", c->name, clean);
 }
 
@@ -299,7 +290,7 @@ static void on_disconnect(room_t *r, client_t *c)
     room_dissolve(r, c);
 }
 
-/* timeout in RS_FINISHED */
+/* End the game on clock expiry or close the room on rematch timeout. */
 static void on_timeout(room_t *r)
 {
     if (r->state == RS_PLAYING) {
@@ -354,7 +345,7 @@ static void process_lines(room_t *r, client_t *c)
     msg_t m;
     int rc;
 
-    /* 房間解散後就停下，剩下的行留給大廳 thread 處理 */
+    /* Leave buffered commands for the lobby once the room closes. */
     while (r->state != RS_CLOSED && c->alive && (rc = lb_next_line(&c->in, line)) != LB_NONE) {
         if (rc == LB_TOO_LONG) {
             reply_err(c, E_BAD_FORMAT, "line too long");
@@ -418,7 +409,7 @@ static void *room_thread(void *arg)
             continue;
         }
 
-        /* check time first in case the opponent keeps sending messages and select might never return 0 */
+        /* Check the deadline even if incoming messages keep select() from timing out. */
         left = time_left_ms(r);
         if (left == 0) {
             on_timeout(r);
